@@ -152,8 +152,11 @@ Independent programs are never merged through shared dependencies or previously 
 
 Terminal `/*` expands direct `.cr` children in stable path order. Terminal `/**` additionally walks
 descendant directories in Crystal's sorted depth-first order: sorted direct files, then each sorted
-directory recursively. Traversal is iterative and cancellation-aware. The project root and every
-directory reached during traversal are canonicalized before safety checks or child enumeration;
+directory recursively. Traversal is iterative and cancellation-aware. Dot-prefixed directories
+are excluded before child enumeration, even for an explicitly named hidden wildcard target.
+Dotfiles remain eligible; exact requires retain targeted file lookup. See
+[Analysis Directory Scope](analysis-scope.md) for the project-wide indexing boundary. The project
+root and every directory reached during traversal are canonicalized before safety checks or child enumeration;
 canonical identities prevent duplicate alias and symbolic-link-cycle visits. A wildcard directory
 whose canonical target equals or contains the canonical project root is skipped, including an initial
 target symlink and a nested symlink inside an otherwise allowed target. Recursive `./**`, `../**`, and

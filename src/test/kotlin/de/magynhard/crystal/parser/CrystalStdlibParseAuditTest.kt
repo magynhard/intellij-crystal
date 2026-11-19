@@ -17,6 +17,15 @@ import kotlin.io.path.readText
 import kotlin.system.measureNanoTime
 
 class CrystalStdlibParseAuditTest : BasePlatformTestCase() {
+    fun testCorpusDiscoverySkipsHiddenDirectoriesAtEveryDepth() {
+        val visible = myFixture.addFileToProject("corpus/src/visible.cr", "").virtualFile
+        val dotfile = myFixture.addFileToProject("corpus/src/.visible.cr", "").virtualFile
+        myFixture.addFileToProject("corpus/.cache/direct.cr", "")
+        myFixture.addFileToProject("corpus/src/.cache/deep/hidden.cr", "")
+        val root = myFixture.findFileInTempDir("corpus")
+        assertEquals(listOf(dotfile, visible), collectCrystalFiles(listOf(root)))
+    }
+
     fun testCorpusParsesWithoutErrors() {
         if (System.getProperty(ENABLED_PROPERTY) != "true") return
         val reportPath = Paths.get(requireProperty(REPORT_PROPERTY))
@@ -124,6 +133,7 @@ class CrystalStdlibParseAuditTest : BasePlatformTestCase() {
         fun visit(file: VirtualFile) {
             if (file.`is`(VFileProperty.SYMLINK)) return
             if (file.isDirectory) {
+                if (file.name.startsWith('.')) return
                 file.children.forEach(::visit)
             } else if (file.extension == "cr") {
                 files[file.path] = file

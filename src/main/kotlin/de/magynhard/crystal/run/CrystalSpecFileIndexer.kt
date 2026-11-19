@@ -110,6 +110,7 @@ class CrystalSpecFileIndexer(private val filePath: String) {
             if (indexedFiles.contains(cacheKey) && dir.exists() && dir.isDirectory) {
                 val cached = cache[cacheKey]!!
                 val anyModified = dir.walkTopDown()
+                    .onEnter { !it.name.startsWith('.') }
                     .filter { it.isFile && it.name.endsWith("_spec.cr") }
                     .any { it.lastModified() > cached.lastModified }
                 if (!anyModified) {
@@ -121,6 +122,7 @@ class CrystalSpecFileIndexer(private val filePath: String) {
             var latestModified = 0L
             if (dir.exists() && dir.isDirectory) {
                 dir.walkTopDown()
+                    .onEnter { !it.name.startsWith('.') }
                     .filter { it.isFile && it.name.endsWith("_spec.cr") }
                     .forEach { specFile ->
                         val specModified = specFile.lastModified()

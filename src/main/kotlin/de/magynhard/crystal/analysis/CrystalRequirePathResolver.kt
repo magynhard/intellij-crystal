@@ -181,7 +181,8 @@ internal class CrystalRequirePathResolver private constructor(
             }
             if (target != null) {
                 return CrystalRequireResolution(
-                    gatherCrystalFiles(target, recursive),
+                    if (relativePath.split('/').any { it != "." && it != ".." && it.startsWith('.') }) emptyList()
+                    else gatherCrystalFiles(target, recursive),
                     wildcardWatches.mapTo(linkedSetOf(), CrystalWildcardWatch::watchedDirectory),
                     wildcardWatches = wildcardWatches,
                 )
@@ -228,7 +229,10 @@ internal class CrystalRequirePathResolver private constructor(
         pending.add(directory)
         while (pending.isNotEmpty()) {
             ProgressManager.checkCanceled()
-            val (current, identity) = canonicalDirectory(pending.removeLast()) ?: continue
+            val next = pending.removeLast()
+            if (next.name.startsWith('.')) continue
+            val (current, identity) = canonicalDirectory(next) ?: continue
+            if (current.name.startsWith('.')) continue
             if (containsCanonicalProjectRoot(identity)) continue
             if (!visited.add(identity)) continue
             val children = current.children.sortedBy(VirtualFile::getPath)
@@ -238,7 +242,7 @@ internal class CrystalRequirePathResolver private constructor(
             }
             if (recursive) {
                 children.asReversed().asSequence()
-                    .filter { it.isValid && it.isDirectory }
+                    .filter { it.isValid && it.isDirectory && !it.name.startsWith('.') }
                     .forEach(pending::addLast)
             }
         }

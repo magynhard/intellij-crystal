@@ -194,13 +194,25 @@ class CrystalRequirePathResolverTest : BasePlatformTestCase() {
         assertEquals(setOf(directory("src/models")), resolution.watchedDirectories)
     }
 
-    fun testEveryDotPrefixedFilenameUsesRelativeWildcardResolution() {
+    fun testWildcardDoesNotEnterExplicitHiddenDirectory() {
         val source = file("src/main.cr")
-        val direct = file("src/.hidden/direct.cr")
-        val nested = file("src/.hidden/nested/deep.cr")
+        file("src/.hidden/direct.cr")
+        file("src/.hidden/nested/deep.cr")
 
-        assertEquals(listOf(direct), resolver().resolve(source, ".hidden/*").files)
-        assertEquals(listOf(direct, nested), resolver().resolve(source, ".hidden/**").files)
+        assertEmpty(resolver().resolve(source, ".hidden/*").files)
+        assertEmpty(resolver().resolve(source, ".hidden/**").files)
+        assertEmpty(resolver().resolve(source, ".hidden/nested/**").files)
+    }
+
+    fun testRecursiveWildcardSkipsHiddenDirectoriesAtEveryDepthButNotDotfiles() {
+        val source = file("src/main.cr")
+        val direct = file("src/models/a.cr")
+        val dotfile = file("src/models/.visible.cr")
+        val nested = file("src/models/nested/b.cr")
+        file("src/models/.cache/hidden.cr")
+        file("src/models/nested/.cache/deeper/hidden.cr")
+
+        assertEquals(listOf(dotfile, direct, nested), resolver().resolve(source, "./models/**").files)
     }
 
     fun testRecursiveWildcardRejectsProjectRootButAllowsTargetedSubdirectory() {

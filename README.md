@@ -33,6 +33,7 @@ Crystal language support for IntelliJ IDEA, RubyMine, WebStorm, and other compat
 
 ### Code Intelligence
 
+- Project indexing and analysis skip dot-prefixed directories (for example `.cache`) at every depth, including beneath source roots; the project-wide platform exclusion also applies to other languages, while individual dotfiles remain eligible
 - Context-aware completion for local variables, parameters, methods, constants, types, namespaces, and `require` paths
 - Named-argument completion for methods, constructors, and records inserts `label: `, shows declared types, hides supplied arguments, and ranks required parameters first; the supported LSP `Initializer` pattern also exposes source-written field keys
 - Receiver-aware DOT completion for literals, variables, method results, collections, constructors, and supported unions

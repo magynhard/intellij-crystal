@@ -217,7 +217,9 @@ def visit(path, relative, ancestors):
             sys.exit(f"Target directory symlink cycle: {os.fsdecode(relative)}")
         next_ancestors = ancestors | {identity}
         with os.scandir(path) as entries:
-            names = sorted(entry.name for entry in entries if entry.name != b".git")
+            names = sorted(entry.name for entry in entries
+                           if entry.name != b".git" and not
+                           (entry.name.startswith(b".") and entry.is_dir(follow_symlinks=True)))
         for name in names:
             child_relative = name if not relative else os.path.join(relative, name)
             visit(os.path.join(path, name), child_relative, next_ancestors)

@@ -202,7 +202,7 @@ class CrystalRequireGraphServiceTest : BasePlatformTestCase() {
         assertEquals(setOf(vf("src/main.cr")), withoutStdlib.files)
     }
 
-    fun testDotPrefixedExactAndWildcardRequiresStayRelativeAndInvalidate() {
+    fun testDotfileRequiresStayRelativeButHiddenWildcardDirectoriesStayExcluded() {
         files(
             "dot_paths/main.cr" to
                 "require \".hidden\"\nrequire \".explicit_hidden.cr\"\n" +
@@ -219,8 +219,6 @@ class CrystalRequireGraphServiceTest : BasePlatformTestCase() {
                 vf("dot_paths/main.cr"),
                 vf("dot_paths/.hidden.cr"),
                 vf("dot_paths/.explicit_hidden.cr"),
-                vf("dot_paths/.hidden_files/direct.cr"),
-                vf("dot_paths/.hidden_tree/nested/deep.cr"),
             ),
             initial.files,
         )
@@ -232,14 +230,14 @@ class CrystalRequireGraphServiceTest : BasePlatformTestCase() {
 
         val updated = service.effectiveSources(elementIn("dot_paths/main.cr"))
         assertNotSame(initial, updated)
-        assertTrue(updated.files.contains(created))
+        assertFalse(updated.files.contains(created))
 
         val nestedDirectory = directory("dot_paths/.hidden_tree/nested")
         val recursiveCreated = myFixture.addFileToProject("dot_paths/.hidden_tree/nested/created.cr", "").virtualFile
         service.handleVfsEvents(
             listOf(VFileCreateEvent(this, nestedDirectory, "created.cr", false, null, null, null)),
         )
-        assertTrue(service.effectiveSources(elementIn("dot_paths/main.cr")).files.contains(recursiveCreated))
+        assertFalse(service.effectiveSources(elementIn("dot_paths/main.cr")).files.contains(recursiveCreated))
     }
 
     fun testMissingDotPrefixedExactRequireInvalidatesWhenCreated() {

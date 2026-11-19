@@ -286,6 +286,10 @@
     </dependencies>
 
     <extensions defaultExtensionNs="com.intellij">
+        <workspaceModel.fileIndexContributor
+                implementation="de.magynhard.crystal.analysis.CrystalHiddenDirectoryIndexContributor"/>
+        <workspaceModel.fileIndexContributor
+                implementation="de.magynhard.crystal.analysis.CrystalHiddenSourceDirectoryIndexContributor"/>
         <fileType
                 name="Crystal"
                 implementationClass="de.magynhard.crystal.CrystalFileType"

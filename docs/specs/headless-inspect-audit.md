@@ -78,8 +78,10 @@ scripts/crystal-inspect-audit.sh /path/to/project
   visible to the IDE run with the invoking user's filesystem and network
   access. The RubyMine license is an intentional credential exception; no
   unrelated credentials should be available to the process.
-- The script hashes every target file except `.git`, including ignored and
-  dependency files, before and after inspection. It refuses to publish a
+- The script hashes target files outside dot-prefixed directories, omitting `.git`
+  metadata and pruning hidden subtrees at every depth before descent. Individual
+  dotfiles, other ignored files, and visible dependency files remain included.
+  Hidden subtree contents do not participate in target-change detection. It refuses to publish a
   report if that snapshot changes. Internal symlinks contribute both their
   link and resolved contents; symlinks that escape the target root or create a
   directory cycle are rejected. For Git worktrees it additionally checks that
@@ -89,7 +91,7 @@ scripts/crystal-inspect-audit.sh /path/to/project
 
 ## Semantics and limits
 
-- Every run indexes the whole target project plus the Crystal stdlib from a
+- Every run indexes the eligible target project files plus the Crystal stdlib from a
   fresh `$AUDIT_HOME/system` directory. Reusing that directory produced
   duplicate offline-inspection findings even with a byte-identical plugin, so
   deterministic reports take precedence over a faster warm-cache run.
@@ -109,8 +111,12 @@ scripts/crystal-inspect-audit.sh /path/to/project
   exported as `CrystalParseError.xml` findings. For pure parse auditing of
   stdlib files the `CrystalStdlibSourceParseTest` canary remains the tool of
   choice.
-- Injections are in scope of the platform inspection sweep: Crystal
-  inspections can fire inside injected fragments of foreign files (observed:
+- Dot-prefixed directories such as `.cache` and `.github` are excluded from project
+  indexing and inspection at every depth, including beneath configured source roots.
+  The exclusion applies across languages. Parse preflight and snapshot traversal
+  also prune hidden subtrees; see [Analysis Directory Scope](analysis-scope.md).
+- Injections in eligible files are in scope of the platform inspection sweep: Crystal
+  inspections can fire inside injected fragments of foreign files (historically observed:
   `CrystalUnusedVariable` inside `.github/**/*.md` markdown code fences).
   Treat non-`.cr` files as noise when reading results.
 - `level` attributes in results come from the profile, not from `plugin.xml`
