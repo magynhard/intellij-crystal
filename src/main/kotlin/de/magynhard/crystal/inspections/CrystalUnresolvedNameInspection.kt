@@ -63,21 +63,13 @@ class CrystalUnresolvedNameInspection : LocalInspectionTool() {
     private fun checkVariableReference(reference: CrystalVariableReference, holder: ProblemsHolder) {
         val (leaf, isConstant) = CrystalUnresolvedName.variableReferenceLeaf(reference) ?: return
         val kind = CrystalUnresolvedName.isUnresolvedLeaf(leaf, isConstant, reference) ?: return
-        holder.registerProblem(
-            leaf,
-            CrystalUnresolvedName.messageFor(leaf.text),
-            highlightFor(kind)
-        )
+        registerUnresolved(holder, leaf, leaf.text, isConstant, reference, kind)
     }
 
     private fun checkCallCallee(callExpr: PsiElement, holder: ProblemsHolder) {
         val (callee, isConstant) = CrystalUnresolvedName.callCalleeLeaf(callExpr) ?: return
         val kind = CrystalUnresolvedName.isUnresolvedLeaf(callee, isConstant, callExpr) ?: return
-        holder.registerProblem(
-            callee,
-            CrystalUnresolvedName.messageFor(callee.text),
-            highlightFor(kind)
-        )
+        registerUnresolved(holder, callee, callee.text, isConstant, callExpr, kind)
     }
 
     private fun checkDotCall(access: CrystalDotCallAccess, holder: ProblemsHolder) {
@@ -85,32 +77,44 @@ class CrystalUnresolvedNameInspection : LocalInspectionTool() {
         if (CrystalUnresolvedName.isKeywordSpelling(flag)) return
         val name = flag.text
         if (name.isBlank()) return
-        holder.registerProblem(
-            flag,
-            CrystalUnresolvedName.messageFor(name),
-            highlightFor(kind)
-        )
+        val isConstant = name.firstOrNull()?.isUpperCase() == true
+        registerUnresolved(holder, flag, name, isConstant, access, kind)
     }
 
     private fun checkNamespace(access: CrystalNamespaceAccess, holder: ProblemsHolder) {
         val (flag, kind) = CrystalUnresolvedName.namespaceFlagElement(access) ?: return
         val name = flag.text
         if (name.isBlank()) return
-        holder.registerProblem(
-            flag,
-            CrystalUnresolvedName.messageFor(name),
-            highlightFor(kind)
-        )
+        registerUnresolved(holder, flag, name, true, access, kind)
     }
 
     private fun checkTypePath(path: CrystalTypePath, holder: ProblemsHolder) {
         val (flag, kind) = CrystalUnresolvedName.typePathFlagElement(path) ?: return
         val name = flag.text
         if (name.isBlank()) return
+        registerUnresolved(holder, flag, name, true, path, kind)
+    }
+
+    private fun registerUnresolved(
+        holder: ProblemsHolder,
+        flag: PsiElement,
+        name: String,
+        isConstant: Boolean,
+        context: PsiElement,
+        kind: CrystalUnresolvedName.UnresolvedKind,
+    ) {
+        val fixes = if (kind == CrystalUnresolvedName.UnresolvedKind.UNREQUIRED) {
+            CrystalAutoRequireResolver.findRequirePaths(name, isConstant, context)
+                .map(::CrystalAddRequireQuickFix)
+                .toTypedArray()
+        } else {
+            emptyArray()
+        }
         holder.registerProblem(
             flag,
             CrystalUnresolvedName.messageFor(name),
-            highlightFor(kind)
+            highlightFor(kind),
+            *fixes,
         )
     }
 

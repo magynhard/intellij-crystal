@@ -355,6 +355,19 @@
                 language="Crystal"
                 implementationClass="de.magynhard.crystal.CrystalCodeBlockSupportHandler"/>
 
+        <breadcrumbsInfoProvider
+                implementation="de.magynhard.crystal.editor.CrystalBreadcrumbsProvider"/>
+
+        <extendWordSelectionHandler
+                implementation="de.magynhard.crystal.editor.CrystalExtendWordSelectionHandler"/>
+
+        <lang.surroundDescriptor
+                language="Crystal"
+                implementationClass="de.magynhard.crystal.editor.CrystalSurroundDescriptor"/>
+
+        <statementUpDownMover
+                implementation="de.magynhard.crystal.editor.CrystalStatementUpDownMover"/>
+
         <lang.foldingBuilder
                 language="Crystal"
                 implementationClass="de.magynhard.crystal.CrystalFoldingBuilder"/>
@@ -541,6 +554,24 @@
                 level="WARNING"
                 implementationClass="de.magynhard.crystal.ameba.AmebaInspection"/>
 
+        <intentionAction>
+            <language>Crystal</language>
+            <className>de.magynhard.crystal.intentions.CrystalConvertBlockStyleIntention</className>
+            <category>Crystal</category>
+        </intentionAction>
+
+        <intentionAction>
+            <language>Crystal</language>
+            <className>de.magynhard.crystal.intentions.CrystalConvertPostfixIfIntention</className>
+            <category>Crystal</category>
+        </intentionAction>
+
+        <intentionAction>
+            <language>Crystal</language>
+            <className>de.magynhard.crystal.intentions.CrystalInvertIfUnlessIntention</className>
+            <category>Crystal</category>
+        </intentionAction>
+
         <todoIndexer
                 filetype="Crystal"
                 implementationClass="de.magynhard.crystal.CrystalTodoIndexer"/>
@@ -565,6 +596,22 @@
         <runLineMarkerContributor
                 language="Crystal"
                 implementationClass="de.magynhard.crystal.run.CrystalRunLineMarkerProvider"/>
+
+        <codeInsight.lineMarkerProvider
+                language="Crystal"
+                implementationClass="de.magynhard.crystal.hierarchy.CrystalOverrideLineMarkerProvider"/>
+
+        <typeHierarchyProvider
+                language="Crystal"
+                implementationClass="de.magynhard.crystal.hierarchy.CrystalTypeHierarchyProvider"/>
+
+        <codeInsight.overrideMethod
+                language="Crystal"
+                implementationClass="de.magynhard.crystal.hierarchy.CrystalOverrideMethodsHandler"/>
+
+        <codeInsight.implementMethod
+                language="Crystal"
+                implementationClass="de.magynhard.crystal.hierarchy.CrystalImplementMethodsHandler"/>
 
         <!-- Registered unconditionally: the SM Test Runner classes are provided by
              the required product module declared above. -->

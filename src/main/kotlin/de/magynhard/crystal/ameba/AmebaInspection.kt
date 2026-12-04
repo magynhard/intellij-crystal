@@ -93,13 +93,19 @@ class AmebaInspection : LocalInspectionTool(), ExternalAnnotatorBatchInspection 
             val resultDocument = document ?: return null
             result.issues.mapNotNull { issue ->
                 val range = AmebaRanges.toRange(resultDocument, issue) ?: return@mapNotNull null
+                val localFixes = localFixesForAmebaIssue(issue, file, resultDocument, range)
+                val fixes = if (localFixes.isNotEmpty()) {
+                    localFixes.toTypedArray()
+                } else {
+                    arrayOf<com.intellij.codeInspection.LocalQuickFix>(AmebaFileFix())
+                }
                 manager.createProblemDescriptor(
                     file,
                     range,
                     "${issue.message} [Ameba: ${issue.ruleName}]",
                     highlightType(issue),
                     false,
-                    AmebaFileFix()
+                    *fixes,
                 )
             }.toTypedArray()
         } catch (_: Exception) {

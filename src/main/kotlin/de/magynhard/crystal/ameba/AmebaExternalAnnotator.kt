@@ -106,16 +106,18 @@ class AmebaExternalAnnotator : ExternalAnnotator<AmebaExternalAnnotator.Info, Am
             val range = AmebaRanges.toRange(document, issue) ?: continue
             val builder = holder.newAnnotation(mapSeverity(issue.severity), annotationText(issue))
                 .range(range)
-                .withFix(AmebaFileFix())
-            // Ameba offers no correction for char-literal syntax errors, so
-            // the IDE converts single to double quotes itself — same popup.
-            if (shouldOfferQuoteFix(issue, document.charsSequence.getOrNull(range.startOffset))) {
-                builder.withFix(SingleQuoteToDoubleQuoteFix())
-            }
-            // Empty collections likewise carry no correction: offer the type
-            // annotation with completion, verified against the literal shape.
-            if (shouldOfferCollectionFix(issue, file, range.startOffset)) {
-                builder.withFix(EmptyCollectionTypeFix())
+            // Dedicated single-site fixes replace file-wide `ameba --fix` so
+            // Alt+Enter changes only the offending location instead of rewriting
+            // unrelated lines across the whole file.
+            val localFixes = localFixesForAmebaIssue(issue, file, document, range)
+            if (localFixes.isNotEmpty()) {
+                for (fix in localFixes) {
+                    if (fix is com.intellij.codeInsight.intention.IntentionAction) {
+                        builder.withFix(fix)
+                    }
+                }
+            } else {
+                builder.withFix(AmebaFileFix())
             }
             builder.create()
         }
@@ -144,4 +146,30 @@ class AmebaExternalAnnotator : ExternalAnnotator<AmebaExternalAnnotator.Info, Am
             return "${issue.message} [Ameba: ${issue.ruleName}]"
         }
     }
+}
+
+/**
+ * Computes dedicated single-site local quick fixes for an Ameba finding.
+ * When non-empty, callers attach ONLY these local fixes and omit file-wide
+ * [AmebaFileFix] so `Alt+Enter` never rewrites unrelated lines in the file.
+ */
+internal fun localFixesForAmebaIssue(
+    issue: AmebaIssue,
+    file: PsiFile,
+    document: com.intellij.openapi.editor.Document,
+    range: com.intellij.openapi.util.TextRange,
+): List<com.intellij.codeInspection.LocalQuickFix> {
+    val fixes = mutableListOf<com.intellij.codeInspection.LocalQuickFix>()
+    val text = document.charsSequence
+    if (shouldOfferQuoteFix(issue, text.getOrNull(range.startOffset))) {
+        fixes.add(SingleQuoteToDoubleQuoteFix())
+    }
+    if (shouldOfferCollectionFix(issue, file, range.startOffset)) {
+        fixes.add(EmptyCollectionTypeFix())
+    }
+    if (de.magynhard.crystal.inspections.shouldOfferUnusedPrefixFix(issue, text, range)) {
+        val name = text.subSequence(range.startOffset, range.endOffset).toString()
+        fixes.add(de.magynhard.crystal.inspections.CrystalPrefixUnusedVariableFix(name, range))
+    }
+    return fixes
 }

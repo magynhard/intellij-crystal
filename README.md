@@ -27,6 +27,8 @@ Crystal language support for IntelliJ IDEA, RubyMine, WebStorm, and other compat
 - Declaration-macro syntax with whitespace-sensitive type arguments, including pointer, proc, nilable, static-array, and metaclass suffix combinations
 - Keyword block highlighting for structures such as `if`/`elsif`/`else`/`end`, methods, types, and exception handling
 - Code folding, brace matching, line comments, automatic indentation, and automatic `end` insertion
+- Editor breadcrumbs (`Module › Class › def foo`), semantic Extend/Shrink Selection (`Ctrl+W`), Surround With (`Ctrl+Alt+T` for `if`/`unless`/`begin..rescue`/`while`/`do..end`), and Move Statement Up/Down (`Ctrl+Shift+Up/Down`)
+- Code intentions (`Alt+Enter`) to convert `{ ... }` ↔ `do ... end` blocks, postfix `if`/`unless` ↔ block `if`/`unless`, and invert `if` ↔ `unless`
 - Formatting through Crystal's canonical `crystal tool format`
 - 21 live templates for common Crystal constructs
 - Dedicated color settings and TODO/FIXME indexing
@@ -41,7 +43,7 @@ Crystal language support for IntelliJ IDEA, RubyMine, WebStorm, and other compat
 - Multiline record fields and named arguments support keyword labels such as `macro : Bool` and `macro: false`
 - Program-aware visibility based on one containing entry's transitive dependencies and the configured Crystal prelude; independent executables never share declarations merely because both load a helper
 - Private type constants resolve across require-visible reopenings of their owning namespace; private file-level constants remain file-local
-- Go to Definition, Go to Class, Go to Symbol, Find Usages, and Structure View
+- Go to Definition, Go to Class, Go to Symbol, Find Usages, Structure View, Type Hierarchy (`Ctrl+H`), override/implement gutter line markers, and Override / Implement Methods (`Ctrl+O` / `Ctrl+I`)
 - Ctrl+B on receiver-less calls offers the overload chooser, including exact-owner reopenings when the file is opened without its containing program; local bindings retain precedence
 - Statically written classes in supported module `macro finished` hooks expose typed accessors for completion, hover, source navigation, and chained member lookup; dynamic macro bodies remain opaque
 - Typed `getter?` and `property?` accessors support member completion and hover, including keyword names such as `struct? : Bool`
@@ -73,7 +75,8 @@ Crystal language support for IntelliJ IDEA, RubyMine, WebStorm, and other compat
 - Diagnostics for invalid empty collections, `lib fun` parameters without types, invalid single-quoted strings, colon spacing, and required parameters after optional ones
 - Crystal-specific diagnostics for invalid dynamic `require` contexts and malformed multiline union types
 - Shard dependency support — missing or outdated `shard.yml` dependencies are reported with a one-click `shards install` (balloon, editor banner, and in-file markers); installed shards stay indexed for completion and navigation without inspection noise
-- Optional Ameba linting — enable under **Settings | Languages & Frameworks | Crystal | Ameba Linter**; diagnostics stream from the configured `ameba` binary (manual path, project `bin/ameba`, or `PATH`) with an explicit `ameba --fix` action, while overlapping built-ins step aside
+- Auto-`require` quick fix on missing names indexed outside the current require closure (stdlib, project-relative paths, and installed shards), plus local single-site `Prefix with '_'` quick fixes for unused variables with or without Ameba
+- Optional Ameba linting — enable under **Settings | Languages & Frameworks | Crystal | Ameba Linter**; diagnostics stream from the configured `ameba` binary (manual path, project `bin/ameba`, or `PATH`) with single-site local quick fixes where available and `ameba --fix` otherwise, while overlapping built-ins step aside
 
 The plugin's type inference supports many common literals, collections, variables, assignments, control-flow expressions, constructors, and call chains. Simple indexed writes retain their RHS value, including conditional and rescued paths. It is intended to provide useful editor feedback, not to replace the Crystal compiler's complete type system.
 

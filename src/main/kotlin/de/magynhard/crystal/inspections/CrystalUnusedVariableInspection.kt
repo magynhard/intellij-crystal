@@ -58,7 +58,12 @@ class CrystalUnusedVariableInspection : LocalInspectionTool() {
             } else {
                 "Variable '${assignment.name}' is never used"
             }
-            holder.registerProblem(assignment.identifier, message, ProblemHighlightType.LIKE_UNUSED_SYMBOL)
+            val fixes = if (isPrefixableUnusedIdentifier(assignment.name)) {
+                arrayOf(CrystalPrefixUnusedVariableFix(assignment.name, assignment.identifier.textRange))
+            } else {
+                emptyArray()
+            }
+            holder.registerProblem(assignment.identifier, message, ProblemHighlightType.LIKE_UNUSED_SYMBOL, *fixes)
         }
     }
 }

@@ -8,6 +8,10 @@ All notable changes to the Crystal Language Plugin for JetBrains IDEs will be do
 - **`alignof`, `instance_alignof`, `offsetof` tuple indexes, and `select;` syntax** — added lexer/parser support and `Int32` type inference for `alignof(T)` and `instance_alignof(T)`, tuple-index `offsetof({Int32, String}, 1)`, and semicolon-separated `select; when ...; end` statements while keeping `select` valid as a bare-call callee.
 - **Class-variable (`@@var`) and inherited instance-variable (`@var`) receiver resolution** — `CrystalExactReceiverTypeResolver` now resolves exact `@@class_var` receivers within their enclosing type and deterministically inherited `@ivar` declarations/assignments across complete instance hierarchies (included modules and superclasses), suppressing conflicting, macro-controlled, incomplete-hierarchy, or cross-file-reopening cases.
 - **Refined index reads and compound indexed assignment inference** — range and multi-argument `[]` reads now dispatch through annotated overload return types before compiler-proven `Array`/`Slice`/`String` fast paths (keeping unsupported shapes like `StaticArray[0..1]` and out-of-bounds literal `Tuple` indexes `Unknown`), `String#[](Regex | String)` resolves to `String`, and compound indexed assignments (`arr[i] += 1`, `h[k] ||= v`, `h[k] &&= v`, including `rescue` and postfix `if`/`unless`) infer their result types cleanly.
+- **Auto-`require` quick fix** — unresolved names that exist in the index outside the current require closure now offer `Add require "..."` quick fixes (supporting stdlib entries, project-relative paths, and installed shards), inserting cleanly after existing top-level requires or file header comments.
+- **Local `Prefix with '_'` quick fix for unused variables** — `CrystalUnusedVariableInspection` and Ameba's `Lint/UselessAssign`, `Lint/UnusedArgument`, and `Lint/UnusedBlockArgument` diagnostics now offer a single-site local `Prefix '<name>' with '_'` quick fix without rewriting unrelated lines.
+- **Crystal intention actions (`Alt+Enter`)** — added intentions to convert `{ ... }` ↔ `do ... end` blocks, convert postfix `if`/`unless` ↔ block `if`/`unless`, and invert `if` ↔ `unless` (simplifying negations/comparisons or swapping `else` branches).
+- **Structural editing and hierarchy navigation** — added editor breadcrumbs (`Module › Class › def`), semantic Extend/Shrink Selection (`Ctrl+W`), Surround With (`Ctrl+Alt+T`: `if`, `unless`, `begin ... rescue ... end`, `while`, `do ... end`), Move Statement Up/Down (`Ctrl+Shift+Up/Down`), Type Hierarchy (`Ctrl+H`), override/implement gutter line markers, and Override / Implement Methods (`Ctrl+O` / `Ctrl+I`) with typed stub generation.
 
 ### Bug Fixes
 
@@ -20,6 +24,8 @@ All notable changes to the Crystal Language Plugin for JetBrains IDEs will be do
 - **Complete-call overload evaluation in `CrystalTypeCheckInspection`** — overload type checking now evaluates each arity-applicable overload as a complete call across positional, named, splat, and double-splat slots instead of independent per-slot checks, catching split-overload mismatches such as `Box(Int32).new([1], 2)`.
 
 ### Changed
+
+- **Single-site local fixes take precedence over file-wide `ameba --fix`** — `AmebaExternalAnnotator` and `AmebaInspection` now omit the file-wide `AmebaFileFix` whenever a dedicated single-site local fix applies (`SingleQuoteToDoubleQuoteFix`, `EmptyCollectionTypeFix`, `CrystalPrefixUnusedVariableFix`), keeping `ameba --fix` available for all other Ameba rules.
 
 ## [0.3.4] — 2026-12-04
 ### Changed

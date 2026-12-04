@@ -35,3 +35,7 @@
 - [ ] **Evaluate require-listener granularity independently** — the current targeted closure ownership fixes effective-snapshot validation cost without redesigning PSI listeners; consider listener changes only with separate diagnostics and correctness coverage.
 - [ ] **Model caller-aware ECR project/shard/host load context** — injected ECR currently receives only the configured prelude closure. Define an explicit compiling caller or entrypoint model before exposing project, shard, or host forward requires, so templates gain real caller context without inferring reverse dependencies or leaking unrelated siblings.
 - [ ] **Select completed-call overloads by arguments** — reuse exact argument applicability and overload ranking for expression receiver completion before inferring a completed call's return type. Until then, receiver analysis must return `Unknown` whenever multiple exact overload candidates remain.
+
+## Editor UX Follow-up (Optional)
+
+- [ ] **Optional declarative inlay hints** — evaluate opt-in parameter-name hints at call sites (via exact single-overload resolution) and inferred local/return type hints (via a per-file `CrystalTypeSetResolver` session, never showing `Unknown`), keeping them configurable and unobtrusive.

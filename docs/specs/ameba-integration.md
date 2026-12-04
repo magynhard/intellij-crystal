@@ -117,27 +117,46 @@ correctable (e.g. syntax errors) and surfaces a general info instead of a
 progress dump. Balloon output is stripped of ANSI
 color escapes (Ameba colorizes even piped output).
 
-## Single-Quote Quickfix
+## Single-Site Local Quick Fixes (vs. File-Wide `--fix`)
+
+Ameba's CLI `--fix` operates on an entire file rather than a single diagnostic
+location. Whenever the plugin provides a dedicated single-site local quick fix
+for a finding, `AmebaExternalAnnotator` and `AmebaInspection` attach **only**
+that local fix and omit `AmebaFileFix` so `Alt+Enter` modifies only the targeted
+construct (undoable in one step, without touching unrelated lines). Findings
+without a dedicated local fix continue to offer `AmebaFileFix`.
+
+### Single-Quote Quickfix
 
 Ameba offers no correction for char-literal syntax errors, so annotations
 with a syntax rule (`Lint/Syntax`, any prefix) anchored on a `'`
-additionally carry "Convert single quotes to double quotes" (same popup,
+carry "Convert single quotes to double quotes" (same popup,
 Alt+Enter, plus batch quickfix). Only *invalid* literals convert — a valid
 single char (`'a'`, `'\n'`) is left alone (type change, not a fix).
 Escapes pass through, `"` becomes `\"`, `#{` becomes `\#`, a trailing lone
 backslash is dropped; unterminated literals close at end of line only when
 nothing but whitespace follows (code is never swallowed into a string).
 
-## Empty-Collection Quickfix
+### Empty-Collection Quickfix
 
 Empty `[]`/`{}` findings likewise carry no correction, so syntax-rule
-annotations on an empty, untyped literal additionally offer "Add collection
+annotations on an empty, untyped literal offer "Add collection
 type annotation": inserts ` of `, places the caret, and opens completion
 restricted to classes (same candidate set as type annotations — no locals,
 no `require`, no constant scan). In the hash chain, confirming a class
 inserts ` => ` and immediately reopens completion for the value type.
 Verified against the literal PSI shape (blocks never qualify); `.ecr`
 excluded like `--fix`.
+
+### Unused-Variable Prefix Quickfix
+
+`Lint/UselessAssign`, `Lint/UnusedArgument`, and `Lint/UnusedBlockArgument`
+findings whose exact highlighted range is a plain lowercase Crystal identifier
+not already starting with `_` carry the plugin's local
+"Prefix `<name>` with `_`" fix (`CrystalPrefixUnusedVariableFix`), matching
+the identical fix offered on `CrystalUnusedVariableInspection` when Ameba is
+inactive. This preserves any RHS side effects while silencing the warning at
+that single location without invoking file-wide `ameba --fix`.
 
 ## Overlap Suppression
 
