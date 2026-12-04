@@ -106,6 +106,13 @@
 ]]></description>
 
     <change-notes><![CDATA[
+<h3>0.3.3</h3>
+<ul>
+  <li><b>Debugger compatibility with IntelliJ IDEA 2026.3</b> — fixes the DAP breakpoint initialization error on build 263 while preserving line and exception breakpoints on 2026.2.</li>
+  <li><b>Named-argument completion</b> — calls suggest available external parameter names and insert the argument label. Statically verified LSP initializer patterns also suggest field keys such as <code>label:</code> in <code>CompletionItem.new</code>.</li>
+  <li><b>Better navigation and completion in macro-heavy code</b> — constructor hovers show signatures and inferred result types, including supported macro-generated constructors. Accessors and guarded receiver types resolve more accurately in projects such as crystalline.</li>
+  <li><b>Faster project analysis</b> — Inspect Code avoids scanning every file in a require closure for type lookups. Indexing and analysis also skip hidden directory trees such as <code>.cache</code> at every depth; individual dotfiles remain eligible.</li>
+</ul>
 <h3>0.3.2</h3>
 <ul>
   <li><b>Ameba linter integration</b> — live diagnostics stream from the auto-detected `ameba` binary (manual path, project `bin/ameba` when shard.yml declares the dev-dependency, or PATH fallback; toggle under Settings | Languages & Frameworks | Crystal | Ameba Linter). Overlapping built-in inspections step aside while Ameba is active and remain the offline fallback otherwise; an optional fix-on-save action runs `ameba --fix`, and ECR templates lint through the same pipeline with template coordinates mapped back into the editor.</li>

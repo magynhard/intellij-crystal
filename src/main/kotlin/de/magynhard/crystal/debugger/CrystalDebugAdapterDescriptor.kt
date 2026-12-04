@@ -15,10 +15,23 @@ class CrystalDebugAdapterDescriptor(
 
     override val id: CrystalDebugAdapterId = CrystalDebugAdapterId
 
-    override val breakpointsDescription: DapBreakpointsDescription = DapBreakpointsDescription(
-        CrystalLineBreakpointType::class.java,
-        CrystalExceptionBreakpointType::class.java
-    )
+    override val breakpointsDescription: DapBreakpointsDescription = createBreakpointsDescription()
+
+    private fun createBreakpointsDescription(): DapBreakpointsDescription {
+        val descriptionType = DapBreakpointsDescription::class.java
+        val classType = Class::class.java
+        val lineType = CrystalLineBreakpointType::class.java
+        val exceptionType = CrystalExceptionBreakpointType::class.java
+
+        // Build 263 added a nullable function breakpoint type to the constructor.
+        // Resolve both signatures at runtime so the same plugin binary also works on 262.
+        val constructor = try {
+            descriptionType.getConstructor(classType, classType, classType)
+        } catch (_: NoSuchMethodException) {
+            return descriptionType.getConstructor(classType, classType).newInstance(lineType, exceptionType)
+        }
+        return constructor.newInstance(lineType, exceptionType, null)
+    }
 
     override suspend fun launchDebugAdapter(
         environment: ExecutionEnvironment,
