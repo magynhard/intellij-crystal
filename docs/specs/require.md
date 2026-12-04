@@ -318,6 +318,11 @@ require "json/pa<caret>" # selecting parser -> require "json/parser<caret>"
   frame before running outside the lock. Cache clears, SDK/root changes, and discovery-override ownership
   changes advance the generation. A result is published only if all captured identities remain current;
   stale, disposed, null, and failed discoveries cannot replace a newer SDK root.
+- `CrystalRequireGraphService` reads remain strictly cache-only and never block read actions on
+  `crystal env`. `CrystalStdlibResolver.scheduleBackgroundDiscovery` provides a coalesced, cancellable
+  background discovery path (used during post-startup registration and after root refreshes) that
+  publishes the discovered root and restarts `DaemonCodeAnalyzer` when transitioning from a cold cache,
+  while cancelling stale in-flight attempts on SDK changes.
 - `crystal env CRYSTAL_PATH` output is split with the current platform's `File.pathSeparatorChar`.
   Empty and relative entries are ignored. Absolute Unix, Windows drive-letter, UNC, and extended-length
   drive/UNC entries are recognized. Candidates remain compiler-ordered, but discovery selects the first candidate

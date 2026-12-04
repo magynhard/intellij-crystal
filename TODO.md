@@ -31,21 +31,6 @@
 - [ ] **Index Crystal load order for cross-file type reopenings** — preserve require-graph order when identical methods or include/extend edges are reopened across files; until load order is indexed, the shared resolver suppresses identical cross-file signatures and multiple relevant cross-file edges whose precedence cannot be proven, retains callable-distinct overloads, and keeps exact same-file source precedence.
 - [ ] **Accessor rename follow-ups** — the bidirectional decorator rename is implemented (define the full scope boundary in `docs/specs/accessor-rename.md`); remaining readers/setters: a receiver chain `obj.nested.foo = v` participates only when a single-level receiver resolves exactly (deeper chain-shape shape matching is future work); the same-name accessor of a re-opened body in another file resolves through the exact type identity, but the word-based scan小结 participants — cross-file setter call sites only participate when the receiver resolves in the same file; rename of a REOPENED type's accessor from its own argument only (class args across relocated files are follow-up work with the crystal class index). The unused-variable analysis now skips assignment-shaped accessor declaration arguments (the API-surface argument; see `docs/specs/accessor-rename.md`'s unused-variable section).
 - [ ] **Cover real-world ECR templates (`content_for ... do`, HTML/code interleave)** — the 2026-09-17 kemal re-audit reports 17 parse errors plus 5 unused-variable findings in the shipped `exception_page` shard template (`lib/exception_page/src/exception_page/exception_page.ecr`) and 1 parse error in kemal's own `spec/asset/hello_with_content_for.ecr`. Block-form `content_for "meta" do ... end` and surrounding markup exceed current ECR support. Reproduce with minimized fixtures, extend the ECR grammar/states narrowly, and keep existing ECR goldens green.
-## IDE / Incremental Lexing Follow-up
-
-- [ ] **Restore heredoc delimiter queue across incremental relexes** — the v12 lexer queues same-line heredoc
-  delimiters in a runtime `ArrayDeque<PendingHeredoc>` (fields are NOT part of the int lexer state IntelliJ
-  stores per line via `CrystalLexerAdapter.getState()`). After an incremental relex restart inside/below a
-  multi-heredoc header chain, the queue is empty and remaining bodies are lexed as ordinary code until the file
-  is re-parsed from the top. Parser/batch behavior is correct (see `MultiHeredocBodies` fixture: 4 bodies, 0
-  errors). COLORING is solved independently via PSI-enforced annotator
-  attributes (v12.2, see docs/specs/heredoc-calls.md) — remaining impact is
-  limited to token-level consumers of the LAYER lexer. Fix direction if that
-  ever matters: encode the pending delimiter sequence into the adapter state
-  (like the existing `interpolationDepth` encoding) or re-derive remaining
-  bodies from the already-emitted HEREDOC_START markers; also verify
-  `heredocId` restoration for body relexes.
-
 ## Parser Follow-up
 
 - [ ] **Investigate flaky `CrystalIndexServiceTest` scope tests** — recurring full-suite
@@ -57,13 +42,6 @@
   (VFS refresh vs. StubIndex query) plus cross-project name bleed in the shared test index.
   Reproduction filter to keep at hand: `./gradlew test --rerun-tasks` (full suite) reproduces
   roughly every other run; isolation always green.
-- [ ] **Close the cold-cache stdlib window in `CrystalRequireGraphService`** — the production
-  constructor wires its stdlib-root supplier to `cachedStdlibPath` only, so until some other component
-  (typically the async library provider) publishes a discovered root, bare stdlib requires resolve to
-  nothing and stdlib symbols stay invisible. The state self-heals via the null→root generation bump in
-  `captureGeneration`, but there is an early window after project open where resolution silently fails.
-  Consider triggering discovery from the graph (without blocking read actions on `crystal env`) or
-  publishing the root earlier during project startup.
 
 ## Type Inference Follow-up
 

@@ -116,4 +116,60 @@ class CrystalTypedHandlerTest : BasePlatformTestCase() {
         // @[ is annotation context — auto-popup should not fire
         assertTrue("Should have @[", text.contains("@["))
     }
+
+    fun testUnmatchedQuoteInCommentDoesNotBreakInterpolationOrAtDetection() {
+        val handler = CrystalTypedHandler()
+        myFixture.configureByText("test.cr", "# don't forget \"quote\nx = #<caret>")
+        myFixture.type("{")
+        val text = myFixture.editor.document.text
+        assertFalse("Quote in comment must not cause auto-close outside string", text.contains("#{}"))
+
+        myFixture.configureByText("test.cr", "# don't forget \"quote\n<caret>")
+        assertFalse(
+            "Quote in comment must not mark code below as inside string",
+            handler.isInsideNonCodeToken(myFixture.editor, myFixture.editor.caretModel.offset),
+        )
+    }
+
+    fun testCharLiteralQuoteDoesNotBreakInterpolationOrAtDetection() {
+        val handler = CrystalTypedHandler()
+        myFixture.configureByText("test.cr", "ch = '\"'\nx = \"hello #<caret>\"")
+        myFixture.type("{")
+        assertTrue(
+            "Char literal quote must not break interpolation auto-close",
+            myFixture.editor.document.text.contains("#{}"),
+        )
+
+        myFixture.configureByText("test.cr", "ch = '\"'\n<caret>")
+        assertFalse(
+            "Char literal quote must not mark following code as inside string",
+            handler.isInsideNonCodeToken(myFixture.editor, myFixture.editor.caretModel.offset),
+        )
+    }
+
+    fun testAutoCloseInterpolationWorksInHeredocAndNotInRawPercent() {
+        myFixture.configureByText("test.cr", "s = <<-EOF\nhello #<caret>\nEOF\n")
+        myFixture.type("{")
+        assertTrue("Should auto-close #{} inside interpolating heredoc", myFixture.editor.document.text.contains("#{}"))
+
+        myFixture.configureByText("test.cr", "s = %q(hello #<caret>)")
+        myFixture.type("{")
+        assertFalse("Should NOT auto-close #{} inside raw %q literal", myFixture.editor.document.text.contains("#{}"))
+    }
+
+    fun testIsInsideNonCodeTokenDistinguishesStringCommentAndCode() {
+        val handler = CrystalTypedHandler()
+
+        myFixture.configureByText("test.cr", "x = \"hello <caret>\"")
+        assertTrue(handler.isInsideNonCodeToken(myFixture.editor, myFixture.editor.caretModel.offset))
+
+        myFixture.configureByText("test.cr", "x = \"hello\"<caret>")
+        assertFalse(handler.isInsideNonCodeToken(myFixture.editor, myFixture.editor.caretModel.offset))
+
+        myFixture.configureByText("test.cr", "# comment <caret>")
+        assertTrue(handler.isInsideNonCodeToken(myFixture.editor, myFixture.editor.caretModel.offset))
+
+        myFixture.configureByText("test.cr", "def foo\n  <caret>\nend")
+        assertFalse(handler.isInsideNonCodeToken(myFixture.editor, myFixture.editor.caretModel.offset))
+    }
 }

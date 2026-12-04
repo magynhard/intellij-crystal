@@ -2842,7 +2842,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   // (method_definition | statement_or_separator)*
   public static boolean block_statement_list(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "block_statement_list")) return false;
-    Marker marker_ = enter_section_(builder_, level_, _NONE_, STATEMENT_LIST, "<block statement list>");
+    Marker marker_ = enter_section_(builder_, level_, _COLLAPSE_, STATEMENT_LIST, "<block statement list>");
     while (true) {
       int pos_ = current_position_(builder_);
       if (!block_statement_list_0(builder_, level_ + 1)) break;
@@ -3278,9 +3278,11 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   //                         | macro_control_escaped
   //                         | macro_interpolation_escaped
   //                         | statement
+  //                         | <<recoverClassMember>>
   static boolean class_member(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "class_member")) return false;
     boolean result_;
+    Marker marker_ = enter_section_(builder_);
     result_ = consumeToken(builder_, NEWLINE);
     if (!result_) result_ = consumeToken(builder_, SEMICOLON);
     if (!result_) result_ = annotation_usage(builder_, level_ + 1);
@@ -3302,6 +3304,8 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     if (!result_) result_ = macro_control_escaped(builder_, level_ + 1);
     if (!result_) result_ = macro_interpolation_escaped(builder_, level_ + 1);
     if (!result_) result_ = statement(builder_, level_ + 1);
+    if (!result_) result_ = recoverClassMember(builder_, level_ + 1);
+    exit_section_(builder_, marker_, null, result_);
     return result_;
   }
 
@@ -4221,7 +4225,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // NEWLINE | SEMICOLON | annotation_usage | macro_control | macro_control_escaped | macro_interpolation !ASSIGN | macro_interpolation_escaped | enum_constant | method_definition | enum_class_var_assignment | enum_visibility_method
+  // NEWLINE | SEMICOLON | annotation_usage | macro_control | macro_control_escaped | macro_interpolation !ASSIGN | macro_interpolation_escaped | enum_constant | method_definition | enum_class_var_assignment | enum_visibility_method | <<recoverClassMember>>
   static boolean enum_member(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "enum_member")) return false;
     boolean result_;
@@ -4237,6 +4241,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     if (!result_) result_ = method_definition(builder_, level_ + 1);
     if (!result_) result_ = enum_class_var_assignment(builder_, level_ + 1);
     if (!result_) result_ = enum_visibility_method(builder_, level_ + 1);
+    if (!result_) result_ = recoverClassMember(builder_, level_ + 1);
     exit_section_(builder_, marker_, null, result_);
     return result_;
   }
@@ -5846,7 +5851,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   // lib_member*
   public static boolean lib_body(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "lib_body")) return false;
-    Marker marker_ = enter_section_(builder_, level_, _NONE_, LIB_BODY, "<lib body>");
+    Marker marker_ = enter_section_(builder_, level_, _COLLAPSE_, LIB_BODY, "<lib body>");
     while (true) {
       int pos_ = current_position_(builder_);
       if (!lib_member(builder_, level_ + 1)) break;
@@ -6161,10 +6166,11 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // NEWLINE | SEMICOLON | annotation_usage | macro_control | macro_control_escaped | macro_interpolation | macro_interpolation_escaped | constant_assignment | fun_definition | type_alias_lib | lib_type_alias | lib_struct_definition | lib_union_definition | enum_definition | lib_external_var | lib_field
+  // NEWLINE | SEMICOLON | annotation_usage | macro_control | macro_control_escaped | macro_interpolation | macro_interpolation_escaped | constant_assignment | fun_definition | type_alias_lib | lib_type_alias | lib_struct_definition | lib_union_definition | enum_definition | lib_external_var | lib_field | <<recoverClassMember>>
   static boolean lib_member(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "lib_member")) return false;
     boolean result_;
+    Marker marker_ = enter_section_(builder_);
     result_ = consumeToken(builder_, NEWLINE);
     if (!result_) result_ = consumeToken(builder_, SEMICOLON);
     if (!result_) result_ = annotation_usage(builder_, level_ + 1);
@@ -6181,6 +6187,8 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     if (!result_) result_ = enum_definition(builder_, level_ + 1);
     if (!result_) result_ = lib_external_var(builder_, level_ + 1);
     if (!result_) result_ = lib_field(builder_, level_ + 1);
+    if (!result_) result_ = recoverClassMember(builder_, level_ + 1);
+    exit_section_(builder_, marker_, null, result_);
     return result_;
   }
 
@@ -6188,7 +6196,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   // lib_outer_member*
   public static boolean lib_outer_body(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "lib_outer_body")) return false;
-    Marker marker_ = enter_section_(builder_, level_, _NONE_, LIB_BODY, "<lib outer body>");
+    Marker marker_ = enter_section_(builder_, level_, _COLLAPSE_, LIB_BODY, "<lib outer body>");
     while (true) {
       int pos_ = current_position_(builder_);
       if (!lib_outer_member(builder_, level_ + 1)) break;
@@ -6199,10 +6207,11 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // NEWLINE | SEMICOLON | annotation_usage | macro_control | macro_control_escaped | macro_interpolation | macro_interpolation_escaped | constant_assignment | fun_definition | type_alias_lib | lib_type_alias | lib_struct_definition | lib_union_definition | enum_definition | lib_external_var
+  // NEWLINE | SEMICOLON | annotation_usage | macro_control | macro_control_escaped | macro_interpolation | macro_interpolation_escaped | constant_assignment | fun_definition | type_alias_lib | lib_type_alias | lib_struct_definition | lib_union_definition | enum_definition | lib_external_var | <<recoverClassMember>>
   static boolean lib_outer_member(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "lib_outer_member")) return false;
     boolean result_;
+    Marker marker_ = enter_section_(builder_);
     result_ = consumeToken(builder_, NEWLINE);
     if (!result_) result_ = consumeToken(builder_, SEMICOLON);
     if (!result_) result_ = annotation_usage(builder_, level_ + 1);
@@ -6218,6 +6227,8 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     if (!result_) result_ = lib_union_definition(builder_, level_ + 1);
     if (!result_) result_ = enum_definition(builder_, level_ + 1);
     if (!result_) result_ = lib_external_var(builder_, level_ + 1);
+    if (!result_) result_ = recoverClassMember(builder_, level_ + 1);
+    exit_section_(builder_, marker_, null, result_);
     return result_;
   }
 
@@ -6225,7 +6236,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   // lib_struct_member*
   public static boolean lib_struct_body(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "lib_struct_body")) return false;
-    Marker marker_ = enter_section_(builder_, level_, _NONE_, LIB_BODY, "<lib struct body>");
+    Marker marker_ = enter_section_(builder_, level_, _COLLAPSE_, LIB_BODY, "<lib struct body>");
     while (true) {
       int pos_ = current_position_(builder_);
       if (!lib_struct_member(builder_, level_ + 1)) break;
@@ -6250,10 +6261,11 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // NEWLINE | SEMICOLON | include_statement | macro_control | macro_control_escaped | macro_interpolation | macro_interpolation_escaped | lib_field
+  // NEWLINE | SEMICOLON | include_statement | macro_control | macro_control_escaped | macro_interpolation | macro_interpolation_escaped | lib_field | <<recoverClassMember>>
   static boolean lib_struct_member(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "lib_struct_member")) return false;
     boolean result_;
+    Marker marker_ = enter_section_(builder_);
     result_ = consumeToken(builder_, NEWLINE);
     if (!result_) result_ = consumeToken(builder_, SEMICOLON);
     if (!result_) result_ = include_statement(builder_, level_ + 1);
@@ -6262,6 +6274,8 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     if (!result_) result_ = macro_interpolation(builder_, level_ + 1);
     if (!result_) result_ = macro_interpolation_escaped(builder_, level_ + 1);
     if (!result_) result_ = lib_field(builder_, level_ + 1);
+    if (!result_) result_ = recoverClassMember(builder_, level_ + 1);
+    exit_section_(builder_, marker_, null, result_);
     return result_;
   }
 
@@ -6282,7 +6296,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   // lib_union_member*
   public static boolean lib_union_body(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "lib_union_body")) return false;
-    Marker marker_ = enter_section_(builder_, level_, _NONE_, LIB_BODY, "<lib union body>");
+    Marker marker_ = enter_section_(builder_, level_, _COLLAPSE_, LIB_BODY, "<lib union body>");
     while (true) {
       int pos_ = current_position_(builder_);
       if (!lib_union_member(builder_, level_ + 1)) break;
@@ -6307,10 +6321,11 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // NEWLINE | SEMICOLON | macro_control | macro_control_escaped | macro_interpolation | macro_interpolation_escaped | lib_field
+  // NEWLINE | SEMICOLON | macro_control | macro_control_escaped | macro_interpolation | macro_interpolation_escaped | lib_field | <<recoverClassMember>>
   static boolean lib_union_member(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "lib_union_member")) return false;
     boolean result_;
+    Marker marker_ = enter_section_(builder_);
     result_ = consumeToken(builder_, NEWLINE);
     if (!result_) result_ = consumeToken(builder_, SEMICOLON);
     if (!result_) result_ = macro_control(builder_, level_ + 1);
@@ -6318,6 +6333,8 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     if (!result_) result_ = macro_interpolation(builder_, level_ + 1);
     if (!result_) result_ = macro_interpolation_escaped(builder_, level_ + 1);
     if (!result_) result_ = lib_field(builder_, level_ + 1);
+    if (!result_) result_ = recoverClassMember(builder_, level_ + 1);
+    exit_section_(builder_, marker_, null, result_);
     return result_;
   }
 
@@ -7675,7 +7692,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // &<<isRecordDeclaration>> IDENTIFIER (call_args | bare_argument_list) DO class_body END
+  // &<<isRecordDeclaration>> IDENTIFIER (call_args | bare_argument_list) DO !PIPE class_body END
   //                           // A loose parenthesized first bare argument may carry
   //                           // postfix access before later comma arguments:
   //                           // `write_extra_newlines (a || b).end_location, b.location`
@@ -7740,7 +7757,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     return result_;
   }
 
-  // &<<isRecordDeclaration>> IDENTIFIER (call_args | bare_argument_list) DO class_body END
+  // &<<isRecordDeclaration>> IDENTIFIER (call_args | bare_argument_list) DO !PIPE class_body END
   private static boolean method_call_expression_0(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "method_call_expression_0")) return false;
     boolean result_;
@@ -7749,6 +7766,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     result_ = result_ && consumeToken(builder_, IDENTIFIER);
     result_ = result_ && method_call_expression_0_2(builder_, level_ + 1);
     result_ = result_ && consumeToken(builder_, DO);
+    result_ = result_ && method_call_expression_0_4(builder_, level_ + 1);
     result_ = result_ && class_body(builder_, level_ + 1);
     result_ = result_ && consumeToken(builder_, END);
     exit_section_(builder_, marker_, null, result_);
@@ -7771,6 +7789,16 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     boolean result_;
     result_ = call_args(builder_, level_ + 1);
     if (!result_) result_ = bare_argument_list(builder_, level_ + 1);
+    return result_;
+  }
+
+  // !PIPE
+  private static boolean method_call_expression_0_4(PsiBuilder builder_, int level_) {
+    if (!recursion_guard_(builder_, level_, "method_call_expression_0_4")) return false;
+    boolean result_;
+    Marker marker_ = enter_section_(builder_, level_, _NOT_);
+    result_ = !consumeToken(builder_, PIPE);
+    exit_section_(builder_, level_, marker_, result_, false, null);
     return result_;
   }
 
@@ -12238,7 +12266,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   // statement_or_separator*
   public static boolean statement_list(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "statement_list")) return false;
-    Marker marker_ = enter_section_(builder_, level_, _NONE_, STATEMENT_LIST, "<statement list>");
+    Marker marker_ = enter_section_(builder_, level_, _COLLAPSE_, STATEMENT_LIST, "<statement list>");
     while (true) {
       int pos_ = current_position_(builder_);
       if (!statement_or_separator(builder_, level_ + 1)) break;
@@ -12249,14 +12277,17 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // NEWLINE | SEMICOLON | statement | stray_operator
+  // NEWLINE | SEMICOLON | statement | stray_operator | <<recoverStatement>>
   static boolean statement_or_separator(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "statement_or_separator")) return false;
     boolean result_;
+    Marker marker_ = enter_section_(builder_);
     result_ = consumeToken(builder_, NEWLINE);
     if (!result_) result_ = consumeToken(builder_, SEMICOLON);
     if (!result_) result_ = statement(builder_, level_ + 1);
     if (!result_) result_ = stray_operator(builder_, level_ + 1);
+    if (!result_) result_ = recoverStatement(builder_, level_ + 1);
+    exit_section_(builder_, marker_, null, result_);
     return result_;
   }
 
@@ -12643,9 +12674,11 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   //                               | macro_interpolation_escaped
   //                               | statement
   //                               | stray_operator
+  //                               | <<recoverTopLevelStatement>>
   static boolean top_level_statement(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "top_level_statement")) return false;
     boolean result_;
+    Marker marker_ = enter_section_(builder_);
     result_ = consumeToken(builder_, NEWLINE);
     if (!result_) result_ = consumeToken(builder_, SEMICOLON);
     if (!result_) result_ = include_statement(builder_, level_ + 1);
@@ -12667,6 +12700,8 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     if (!result_) result_ = macro_interpolation_escaped(builder_, level_ + 1);
     if (!result_) result_ = statement(builder_, level_ + 1);
     if (!result_) result_ = stray_operator(builder_, level_ + 1);
+    if (!result_) result_ = recoverTopLevelStatement(builder_, level_ + 1);
+    exit_section_(builder_, marker_, null, result_);
     return result_;
   }
 

@@ -98,8 +98,12 @@ Parser grammar changes require a focused parser fixture and golden file with no 
 
 - `CrystalTypes` is the source of truth for token and element types. The lexer returns
   `CrystalTypes.*`; `CrystalTokenTypes.kt` defines only whitespace, bad-character, and token sets.
-- Do not add `recoverWhile` to BNF rules. GrammarKit uses first-match PEG semantics, so order shared
-  prefixes from the most specific alternative to the least specific.
+- Do not add `recoverWhile` to BNF rules to hide grammar gaps. GrammarKit uses first-match PEG
+  semantics, so order shared prefixes from the most specific alternative to the least specific.
+  Structural error containment for genuinely invalid or incomplete user code must live only in
+  explicit last-alternative recovery predicates (`<<recoverStatement>>`, `<<recoverClassMember>>`,
+  `<<recoverTopLevelStatement>>`) that never run on valid input and always emit a `PsiErrorElement`
+  so zero-error corpus audits remain strict.
 - Increment `CrystalParserDefinition.FILE.getStubVersion()` whenever serialized stub format or index
   key semantics change. Keep the `CrystalFileType` reference that initializes
   `CrystalStubElementTypeHolder` before index initialization.

@@ -1,3 +1,8 @@
+---
+name: changelog-entry
+description: Add a formatted entry to CHANGELOG.md following the repository's version detection and split-layout rules. Use when adding release-relevant user/contributor changes or bug fixes. Triggers on changelog, release notes, add changelog entry, update CHANGELOG.md.
+---
+
 # Skill: CHANGELOG Entry
 
 Use this workflow when the documentation policy in `AGENTS.md` requires a changelog entry. Do not

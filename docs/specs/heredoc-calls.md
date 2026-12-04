@@ -30,6 +30,15 @@ calls, bare calls, dot-calls and grouped expressions alike.
 3. `<HEREDOC_BODY>` consumes content until the line-start terminator matches
    the polled id; on success, further queued entries chain via
    `<HEREDOC_PREAMBLE>` (the newline after the terminator opens the next body).
+   When the queue is empty, `heredocId` and `heredocRaw` reset before returning
+   to `YYINITIAL`.
+4. **Incremental relexing (`CrystalLexerAdapter`):** `CrystalLexerAdapter`
+   implements `RestartableLexer` (`isRestartableState(state) == (state == 0)`).
+   Whenever `CrystalLexer.hasActiveContextState()` is true (including non-empty
+   `pendingHeredocs` or active `heredocId`), `getState()` sets `AUX_CONTEXT_BIT`
+   so IntelliJ's incremental highlighter walks back to the nearest clean `0`
+   boundary before the first `<<-ID` header instead of restarting mid-chain with
+   an empty queue. Starting at state `0` resets all auxiliary lexer fields.
 
 The old greedy `.+` fold (single second-START token containing the tail) and
 the `HEREDOC_TAIL_CLOSE`/`HEREDOC_TAIL_MISC` experiments are REMOVED. The

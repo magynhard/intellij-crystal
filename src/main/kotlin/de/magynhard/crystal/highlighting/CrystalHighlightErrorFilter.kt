@@ -44,22 +44,38 @@ class CrystalHighlightErrorFilter : HighlightErrorFilter() {
     }
 
     /**
-     * Check if this PsiErrorElement is caused by a BAD_CHARACTER token nearby.
-     * We traverse up the tree looking for a BAD_CHARACTER sibling at any level
-     * (the BAD_CHARACTER may be a sibling of an ancestor, e.g. inside FILE).
+     * Check if this PsiErrorElement is caused by a BAD_CHARACTER token directly
+     * inside it or nearby. Recovery error elements wrap the offending
+     * BAD_CHARACTER token as their own child, while pinned sibling elements
+     * (e.g. `e = 'hello'`) record an error right before that recovery element.
      */
     private fun isCausedByBadCharacter(element: PsiErrorElement): Boolean {
+        if (containsBadCharacter(element)) return true
         var current: com.intellij.psi.PsiElement? = element
-        // Traverse up to 3 levels looking for BAD_CHARACTER siblings
+        // Traverse up to 3 levels looking for BAD_CHARACTER siblings or sibling
+        // recovery error elements wrapping a BAD_CHARACTER token.
         repeat(3) {
-            current = current?.parent ?: return false
-            var sibling = current?.firstChild
+            val parent = current?.parent ?: return false
+            current = parent
+            var sibling = parent.firstChild
             while (sibling != null) {
-                if (sibling.node?.elementType == CrystalTokenTypes.BAD_CHARACTER) {
+                if (
+                    sibling.node?.elementType == CrystalTokenTypes.BAD_CHARACTER ||
+                    (sibling is PsiErrorElement && containsBadCharacter(sibling))
+                ) {
                     return true
                 }
                 sibling = sibling.nextSibling
             }
+        }
+        return false
+    }
+
+    private fun containsBadCharacter(element: com.intellij.psi.PsiElement): Boolean {
+        var child = element.firstChild
+        while (child != null) {
+            if (child.node?.elementType == CrystalTokenTypes.BAD_CHARACTER) return true
+            child = child.nextSibling
         }
         return false
     }

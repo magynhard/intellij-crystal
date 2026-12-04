@@ -882,4 +882,143 @@ class CrystalLexerTest {
         val afterInterpolation = tokens[endIdx + 1]
         assertEquals("After interpolation should be STRING_LITERAL", CrystalTypes.STRING_LITERAL, afterInterpolation.first)
     }
+
+    @Test
+    fun testAdapterMarksMultiHeredocQueueNonRestartableUntilFinalTerminator() {
+        val text = "f(<<-FIRST, <<-SECOND)\nbody one\nFIRST\nbody two\nSECOND\nafter = 1\n"
+        val states = adapterTokenStates(text)
+
+        val firstHeaderIdx = states.indexOfFirst { it.second == "<<-FIRST" }
+        val commaIdx = states.indexOfFirst { it.second == "," }
+        val secondBodyIdx = states.indexOfFirst { it.second.contains("body two") }
+        val afterIdx = states.indexOfFirst { it.second == "after" }
+
+        assertTrue(firstHeaderIdx >= 0 && commaIdx > firstHeaderIdx && secondBodyIdx > commaIdx && afterIdx > secondBodyIdx)
+        assertEquals("Token before heredoc header should be restartable (state 0)", 0, states[firstHeaderIdx].third)
+        assertNotEquals("Token while pendingHeredocs is non-empty must NOT be restartable", 0, states[commaIdx].third)
+        assertNotEquals("Token inside second heredoc body must NOT be restartable", 0, states[secondBodyIdx].third)
+        assertEquals("Token after final heredoc terminator must return to restartable state 0", 0, states[afterIdx].third)
+
+        // Simulating an incremental restart from the last restartable token before `secondBodyIdx`
+        // must reproduce identical tokens for the entire multi-heredoc chain.
+        val restartIdx = (secondBodyIdx downTo 0).first { states[it].third == 0 }
+        val restartOffset = states[restartIdx].fourth
+        val relexed = adapterTokenStates(text, startOffset = restartOffset, initialState = 0)
+        assertEquals(
+            states.subList(restartIdx, states.size).map { it.first to it.second },
+            relexed.map { it.first to it.second },
+        )
+    }
+
+    @Test
+    fun testAdapterRestartsFourBodyMixedRawAndInterpolatedHeredocChainIdentically() {
+        val text = "x = 0\n" +
+            "combine(<<-ONE, <<-'RAW_TWO', <<-THREE, <<-'RAW_FOUR')\n" +
+            "hello #" + "{name}\n" +
+            "ONE\n" +
+            "literal #" + "{not_interp}\n" +
+            "RAW_TWO\n" +
+            "third #" + "{count}\n" +
+            "THREE\n" +
+            "fourth raw\n" +
+            "RAW_FOUR\n" +
+            "y = 1\n"
+        val full = adapterTokenStates(text)
+
+        val fourthBodyIdx = full.indexOfFirst { it.second.contains("fourth raw") }
+        val rawTwoBodyIdx = full.indexOfFirst { it.second.contains("literal") }
+        val yIdx = full.indexOfFirst { it.first == CrystalTypes.IDENTIFIER && it.second == "y" }
+
+        assertTrue(rawTwoBodyIdx > 0 && fourthBodyIdx > rawTwoBodyIdx && yIdx > fourthBodyIdx)
+        assertNotEquals("Raw second body must not be restartable", 0, full[rawTwoBodyIdx].third)
+        assertNotEquals("Fourth body must not be restartable", 0, full[fourthBodyIdx].third)
+        assertEquals("Code after fourth terminator must return to restartable state 0", 0, full[yIdx].third)
+
+        // Incremental restart from the nearest restartable boundary before any body
+        // must reproduce every token, including interpolation vs raw distinction.
+        for (targetIdx in listOf(rawTwoBodyIdx, fourthBodyIdx)) {
+            val restartIdx = (targetIdx downTo 0).first { full[it].third == 0 }
+            val relexed = adapterTokenStates(text, startOffset = full[restartIdx].fourth, initialState = 0)
+            assertEquals(
+                full.subList(restartIdx, full.size).map { it.first to it.second },
+                relexed.map { it.first to it.second },
+            )
+        }
+    }
+
+    @Test
+    fun testAdapterResetsStaleContextOnCleanStart() {
+        val adapter = CrystalLexerAdapter()
+        // Leave the adapter mid-heredoc (unclosed) on the first buffer
+        val unclosed = "f(<<-A, <<-B)\nbody\n"
+        adapter.start(unclosed, 0, unclosed.length, 0)
+        while (adapter.tokenType != null) {
+            adapter.advance()
+        }
+        assertNotEquals("Unclosed heredoc should leave non-zero state", 0, adapter.state)
+
+        // Starting a fresh buffer at state 0 must reset all auxiliary fields
+        val fresh = "x = 1\ny = 2\n"
+        adapter.start(fresh, 0, fresh.length, 0)
+        val tokens = mutableListOf<Pair<IElementType, String>>()
+        while (adapter.tokenType != null) {
+            tokens.add(adapter.tokenType!! to fresh.substring(adapter.tokenStart, adapter.tokenEnd))
+            assertEquals("Clean code must remain at restartable state 0", 0, adapter.state)
+            adapter.advance()
+        }
+        assertEquals(
+            listOf(CrystalTypes.IDENTIFIER, CrystalTypes.ASSIGN, CrystalTypes.INTEGER_LITERAL, CrystalTypes.IDENTIFIER, CrystalTypes.ASSIGN, CrystalTypes.INTEGER_LITERAL),
+            tokens.filter { it.first != TokenType.WHITE_SPACE && it.first != CrystalTypes.NEWLINE }.map { it.first },
+        )
+    }
+
+    @Test
+    fun testAdapterMarksMultilinePercentLiteralAndMacroControlNonRestartable() {
+        val text = "arr = %w(\n  alpha\n  beta\n)\n{% if true %}\nx = \"{{y}}\"\n{% end %}\ndone = 1\n"
+        val states = adapterTokenStates(text)
+
+        val percentContentIdx = states.indexOfFirst { it.first == CrystalTypes.STRING_LITERAL && it.second == "a" }
+        val macroBodyVarIdx = states.indexOfFirst { it.first == CrystalTypes.IDENTIFIER && it.second == "x" }
+        val macroStrIdx = states.indexOfFirst { it.first == CrystalTypes.MACRO_INTERPOLATION_BEGIN && it.second == "{{" }
+        val doneIdx = states.indexOfFirst { it.first == CrystalTypes.IDENTIFIER && it.second == "done" }
+
+        assertTrue(
+            "Expected percent content, macro body var, macro interp, and done tokens: $percentContentIdx, $macroBodyVarIdx, $macroStrIdx, $doneIdx",
+            percentContentIdx >= 0 && macroBodyVarIdx > percentContentIdx && macroStrIdx > macroBodyVarIdx && doneIdx > macroStrIdx,
+        )
+        assertNotEquals("Inside multiline %w literal must not be restartable", 0, states[percentContentIdx].third)
+        assertNotEquals("YYINITIAL code inside {% if %} block must not be restartable", 0, states[macroBodyVarIdx].third)
+        assertNotEquals("Macro interpolation inside string must not be restartable", 0, states[macroStrIdx].third)
+        assertEquals("After {% end %} must return to restartable state 0", 0, states[doneIdx].third)
+    }
+
+    private data class AdapterToken(
+        val first: IElementType,
+        val second: String,
+        val third: Int,
+        val fourth: Int,
+    )
+
+    private fun adapterTokenStates(
+        text: String,
+        startOffset: Int = 0,
+        initialState: Int = 0,
+    ): List<AdapterToken> {
+        val adapter = CrystalLexerAdapter()
+        adapter.start(text, startOffset, text.length, initialState)
+        val result = mutableListOf<AdapterToken>()
+        while (adapter.tokenType != null) {
+            val stateBeforeToken = adapter.state
+            result.add(
+                AdapterToken(
+                    adapter.tokenType!!,
+                    text.substring(adapter.tokenStart, adapter.tokenEnd),
+                    stateBeforeToken,
+                    adapter.tokenStart,
+                ),
+            )
+            adapter.advance()
+        }
+        return result
+    }
 }

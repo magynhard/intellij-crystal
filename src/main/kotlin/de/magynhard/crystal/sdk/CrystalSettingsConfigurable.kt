@@ -199,6 +199,9 @@ class CrystalSettingsConfigurable private constructor(
             requireGraph.invalidateAll()
             val newRoots = resolveStdlibRoots()
             refreshStdlibRoots(oldRoots, newRoots)
+            if (newRoots.isNotEmpty() && CrystalStdlibResolver.cachedStdlibPath(project) == null) {
+                CrystalStdlibResolver.scheduleBackgroundDiscovery(project)
+            }
         } finally {
             requireGraph.invalidateAll()
         }

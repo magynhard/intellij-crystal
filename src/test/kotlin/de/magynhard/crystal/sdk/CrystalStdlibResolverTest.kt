@@ -149,6 +149,139 @@ class CrystalStdlibResolverTest : BasePlatformTestCase() {
         assertSame(rootB, CrystalStdlibResolver.cachedStdlibPath(project))
     }
 
+    fun testBackgroundDiscoveryCoalescesConcurrentRequestsAndNotifiesOnce() {
+        val root = fixtureRoot("bg/coalesce")
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val published = java.util.concurrent.atomic.AtomicInteger()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        CrystalStdlibResolver.installDiscoveryForTests(project, testRootDisposable) {
+            calls.incrementAndGet()
+            entered.countDown()
+            assertTrue(release.await(10, TimeUnit.SECONDS))
+            root
+        }
+        CrystalStdlibResolver.clearCachedStdlibPath(project)
+
+        val first = CrystalStdlibResolver.scheduleBackgroundDiscovery(project) { published.incrementAndGet() }
+        assertTrue(entered.await(10, TimeUnit.SECONDS))
+        val second = CrystalStdlibResolver.scheduleBackgroundDiscovery(project) { published.incrementAndGet() }
+
+        assertSame("Duplicate requests must coalesce onto the same future", first, second)
+        release.countDown()
+
+        assertSame(root, first.get(10, TimeUnit.SECONDS))
+        assertSame(root, second.get(10, TimeUnit.SECONDS))
+        assertEquals("Coalesced requests must run discovery once", 1, calls.get())
+        assertEquals("Publication callback must fire once", 1, published.get())
+        assertSame(root, CrystalStdlibResolver.cachedStdlibPath(project))
+
+        // Already cached: returns immediately without re-running discovery.
+        val cached = CrystalStdlibResolver.scheduleBackgroundDiscovery(project) { published.incrementAndGet() }
+        assertTrue(cached.isDone)
+        assertSame(root, cached.get(10, TimeUnit.SECONDS))
+        assertEquals(1, calls.get())
+    }
+
+    fun testBackgroundDiscoveryClosesColdCacheForExactAndWildcardBareRequires() {
+        val prelude = myFixture.addFileToProject("bg-graph/stdlib/prelude.cr", "").virtualFile
+        val exact = myFixture.addFileToProject("bg-graph/stdlib/bg_cold_feature.cr", "module BgColdFeature; end").virtualFile
+        val wild = myFixture.addFileToProject("bg-graph/stdlib/bg_cold_ext/helper.cr", "module BgColdHelper; end").virtualFile
+        val stdlibRoot = requireNotNull(prelude.parent)
+        val entry = myFixture.addFileToProject(
+            "bg-graph/main.cr",
+            "require \"bg_cold_feature\"\nrequire \"bg_cold_ext/*\"\n",
+        )
+        com.intellij.psi.PsiDocumentManager.getInstance(project).commitAllDocuments()
+        val discoveries = java.util.concurrent.atomic.AtomicInteger()
+        CrystalStdlibResolver.installDiscoveryForTests(project, testRootDisposable) {
+            discoveries.incrementAndGet()
+            stdlibRoot
+        }
+        CrystalStdlibResolver.clearCachedStdlibPath(project)
+
+        val service = de.magynhard.crystal.analysis.CrystalRequireGraphService(
+            project,
+            de.magynhard.crystal.analysis.CrystalRequirePathResolver(project) {
+                CrystalStdlibResolver.cachedStdlibPath(project)
+            },
+        )
+        // Cold query remains strictly cache-only and never launches discovery.
+        val cold = service.effectiveSources(entry).files
+        assertEquals(setOf(entry.virtualFile), cold)
+        assertEquals(0, discoveries.get())
+
+        // Background discovery warms the cache without blocking read actions.
+        val published = CrystalStdlibResolver.scheduleBackgroundDiscovery(project) {}.get(10, TimeUnit.SECONDS)
+        assertSame(stdlibRoot, published)
+        assertEquals(1, discoveries.get())
+
+        val warmed = service.effectiveSources(entry).files
+        assertTrue("Expected prelude.cr in $warmed", warmed.contains(prelude))
+        assertTrue("Expected exact bare require bg_cold_feature.cr in $warmed", warmed.contains(exact))
+        assertTrue("Expected wildcard bare require bg_cold_ext/helper.cr in $warmed", warmed.contains(wild))
+    }
+
+    fun testBackgroundDiscoveryFailureAllowsRetryWithoutCachingNull() {
+        val root = fixtureRoot("bg/retry")
+        val attempt = java.util.concurrent.atomic.AtomicInteger()
+        CrystalStdlibResolver.installDiscoveryForTests(project, testRootDisposable) {
+            when (attempt.incrementAndGet()) {
+                1 -> null
+                2 -> throw IllegalStateException("transient error")
+                else -> root
+            }
+        }
+        CrystalStdlibResolver.clearCachedStdlibPath(project)
+
+        assertNull(CrystalStdlibResolver.scheduleBackgroundDiscovery(project) {}.get(10, TimeUnit.SECONDS))
+        assertNull(CrystalStdlibResolver.cachedStdlibPath(project))
+
+        assertNull(CrystalStdlibResolver.scheduleBackgroundDiscovery(project) {}.get(10, TimeUnit.SECONDS))
+        assertNull(CrystalStdlibResolver.cachedStdlibPath(project))
+
+        assertSame(root, CrystalStdlibResolver.scheduleBackgroundDiscovery(project) {}.get(10, TimeUnit.SECONDS))
+        assertSame(root, CrystalStdlibResolver.cachedStdlibPath(project))
+    }
+
+    fun testSdkChangeCancelsInFlightBackgroundDiscoveryAndRestartsForNewSdk() {
+        val rootA = fixtureRoot("bg/sdk-a")
+        val rootB = fixtureRoot("bg/sdk-b")
+        val enteredA = CountDownLatch(1)
+        val releaseA = CountDownLatch(1)
+        val sdkADisposable = Disposer.newDisposable()
+        val settings = CrystalSettings.getInstance(project)
+        val previousPath = settings.state.crystalPath
+        try {
+            settings.state.crystalPath = "crystal-a"
+            CrystalStdlibResolver.installDiscoveryForTests(project, sdkADisposable) {
+                enteredA.countDown()
+                assertTrue(releaseA.await(10, TimeUnit.SECONDS))
+                rootA
+            }
+            CrystalStdlibResolver.clearCachedStdlibPath(project)
+            val futureA = CrystalStdlibResolver.scheduleBackgroundDiscovery(project) {}
+            assertTrue(enteredA.await(10, TimeUnit.SECONDS))
+
+            // Simulate SDK change while sdk-a discovery is in flight.
+            Disposer.dispose(sdkADisposable)
+            settings.state.crystalPath = "crystal-b"
+            CrystalStdlibResolver.installDiscoveryForTests(project, testRootDisposable) { rootB }
+            CrystalStdlibResolver.clearCachedStdlibPath(project)
+
+            assertTrue("Stale in-flight discovery must be cancelled on SDK change", futureA.isCancelled)
+            val futureB = CrystalStdlibResolver.scheduleBackgroundDiscovery(project) {}
+            assertSame(rootB, futureB.get(10, TimeUnit.SECONDS))
+
+            releaseA.countDown()
+            assertSame(rootB, CrystalStdlibResolver.cachedStdlibPath(project))
+        } finally {
+            releaseA.countDown()
+            settings.state.crystalPath = previousPath
+            Disposer.dispose(sdkADisposable)
+        }
+    }
+
     private fun fixtureRoot(path: String): com.intellij.openapi.vfs.VirtualFile =
         requireNotNull(myFixture.addFileToProject("$path/prelude.cr", "").virtualFile.parent)
 }

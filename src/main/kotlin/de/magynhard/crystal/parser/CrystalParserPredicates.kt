@@ -362,4 +362,123 @@ object CrystalParserPredicates {
             return sawSpace && tightAfter
         }
     }
+
+    /**
+     * Keywords that can open a type/method/macro declaration at class or file
+     * scope, and can never start an ordinary statement inside a statement list.
+     */
+    private val DECLARATION_RECOVERY_KEYWORDS = setOf(
+        CrystalTypes.DEF,
+        CrystalTypes.CLASS,
+        CrystalTypes.MODULE,
+        CrystalTypes.STRUCT,
+        CrystalTypes.ENUM,
+        CrystalTypes.LIB,
+        CrystalTypes.MACRO,
+        CrystalTypes.ANNOTATION,
+        CrystalTypes.ALIAS,
+        CrystalTypes.PRIVATE,
+        CrystalTypes.PROTECTED,
+        CrystalTypes.ABSTRACT,
+    )
+
+    /**
+     * Tokens that close or transition an enclosing `statement_list` (blocks,
+     * branches, clauses, methods) and must be left unconsumed for the parent
+     * rule. Declaration keywords are included so an unclosed `def` or `if`
+     * yields immediately before the next `def`/`class`/`module`/etc.
+     */
+    private val STATEMENT_LIST_CLOSERS = setOf(
+        CrystalTypes.END,
+        CrystalTypes.ELSE,
+        CrystalTypes.ELSIF,
+        CrystalTypes.WHEN,
+        CrystalTypes.IN,
+        CrystalTypes.RESCUE,
+        CrystalTypes.ENSURE,
+        CrystalTypes.RBRACE,
+    ) + DECLARATION_RECOVERY_KEYWORDS
+
+    private val STATEMENT_RECOVERY_STOP_TOKENS = STATEMENT_LIST_CLOSERS + setOf(
+        CrystalTypes.NEWLINE,
+        CrystalTypes.SEMICOLON,
+    )
+
+    private val CLASS_MEMBER_RECOVERY_STOP_TOKENS = DECLARATION_RECOVERY_KEYWORDS + setOf(
+        CrystalTypes.NEWLINE,
+        CrystalTypes.SEMICOLON,
+        CrystalTypes.END,
+    )
+
+    private val TOP_LEVEL_RECOVERY_STOP_TOKENS = DECLARATION_RECOVERY_KEYWORDS + setOf(
+        CrystalTypes.NEWLINE,
+        CrystalTypes.SEMICOLON,
+    )
+
+    /**
+     * Last-resort structural error recovery for `statement_or_separator`.
+     * Never runs on valid statements (tried strictly last). Leaves enclosing
+     * block/clause closers and declaration keywords untouched so parent rules
+     * close or resync cleanly, while consuming any unexpected tokens up to the
+     * next line/statement boundary into a `PsiErrorElement`.
+     */
+    @JvmStatic
+    fun recoverStatement(
+        builder: PsiBuilder,
+        @Suppress("UNUSED_PARAMETER") level: Int,
+    ): Boolean {
+        val token = builder.tokenType ?: return false
+        if (token in STATEMENT_LIST_CLOSERS) return false
+        return consumeUnexpectedUntil(builder, STATEMENT_RECOVERY_STOP_TOKENS)
+    }
+
+    /**
+     * Last-resort structural error recovery for `class_member`, `enum_member`,
+     * and `lib_*_member`. Leaves `END` untouched for the enclosing definition
+     * and consumes at least one offending token up to the next line or
+     * declaration boundary into a `PsiErrorElement`.
+     */
+    @JvmStatic
+    fun recoverClassMember(
+        builder: PsiBuilder,
+        @Suppress("UNUSED_PARAMETER") level: Int,
+    ): Boolean {
+        val token = builder.tokenType ?: return false
+        if (token === CrystalTypes.END) return false
+        return consumeUnexpectedUntil(builder, CLASS_MEMBER_RECOVERY_STOP_TOKENS)
+    }
+
+    /**
+     * Last-resort structural error recovery for `top_level_statement`. Consumes
+     * at least one unexpected token (including stray `end` at file scope) up to
+     * the next line or declaration boundary into a `PsiErrorElement`, keeping
+     * all subsequent top-level declarations intact.
+     */
+    @JvmStatic
+    fun recoverTopLevelStatement(
+        builder: PsiBuilder,
+        @Suppress("UNUSED_PARAMETER") level: Int,
+    ): Boolean {
+        if (builder.eof()) return false
+        return consumeUnexpectedUntil(builder, TOP_LEVEL_RECOVERY_STOP_TOKENS)
+    }
+
+    private fun consumeUnexpectedUntil(
+        builder: PsiBuilder,
+        stopTokens: Set<com.intellij.psi.tree.IElementType>,
+    ): Boolean {
+        val marker = builder.mark()
+        val firstText = builder.tokenText
+        val message = if (!firstText.isNullOrBlank()) {
+            "Unexpected token '$firstText'"
+        } else {
+            "Unexpected token"
+        }
+        builder.advanceLexer()
+        while (!builder.eof() && builder.tokenType !in stopTokens) {
+            builder.advanceLexer()
+        }
+        marker.error(message)
+        return true
+    }
 }

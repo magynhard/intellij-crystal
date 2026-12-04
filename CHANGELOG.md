@@ -2,6 +2,18 @@
 
 All notable changes to the Crystal Language Plugin for JetBrains IDEs will be documented in this file.
 
+## [0.3.5] — 2026-xx-yy
+### Added
+
+### Bug Fixes
+
+- **Error-tolerant parsing during live editing** — syntax errors and incomplete expressions inside statements, blocks, classes, enums, libs, or at file scope now stay contained to their offending line or member instead of cascading to EOF, preserving downstream declarations, stubs, highlighting, completion, and structure view while keeping zero-error strictness on valid sources.
+- **Reliable string-interpolation and `@` auto-popup detection** — `CrystalTypedHandler` now uses highlighter token context instead of raw quote counting, so quotes inside comments (`# "`) or char literals (`'"'`) no longer flip string detection for the rest of the file, and `#{}` auto-closing works inside interpolating heredocs, regexes, commands, and percent literals while staying disabled in raw `%q` literals.
+- **Safe incremental relexing across multi-heredocs, percent literals, and macro blocks** — `CrystalLexerAdapter` now implements `RestartableLexer`, marks tokens with active auxiliary context (queued heredoc delimiters, active heredoc IDs, multiline percent literals, macro control/body depth, and interpolation stacks) non-restartable, and resets auxiliary state on clean `0` restarts.
+- **Reduced cold-cache stdlib window on project startup and root refreshes** — `CrystalStdlibResolver` now provides coalesced, cancellable background stdlib discovery that restarts highlighting when a newly discovered stdlib root is published and re-warms after library-root refreshes, while keeping require-graph reads strictly cache-only.
+
+### Changed
+
 ## [0.3.4] — 2026-12-04
 ### Changed
 

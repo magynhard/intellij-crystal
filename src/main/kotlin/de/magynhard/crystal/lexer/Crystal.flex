@@ -419,6 +419,43 @@ import com.intellij.psi.TokenType;
   public int getInterpolationDepth() { return interpolationDepth; }
   public void setInterpolationDepth(int depth) { this.interpolationDepth = depth; }
 
+  public boolean hasActiveContextState() {
+    return interpolationDepth > 0
+        || percentDepth > 0
+        || !heredocId.isEmpty()
+        || !pendingHeredocs.isEmpty()
+        || !stateStack.isEmpty()
+        || !depthStack.isEmpty()
+        || macroHeaderSeen
+        || macroBodyDepth > 0
+        || macroControlDepth > 0
+        || macroNestingLevel > 0;
+  }
+
+  public void resetContextState() {
+    interpolationDepth = 0;
+    percentDepth = 0;
+    percentOpenChar = 0;
+    percentCloseChar = 0;
+    percentTokenType = null;
+    percentWordArray = false;
+    percentInterpolation = false;
+    percentAllowEscapes = true;
+    heredocId = "";
+    heredocIndented = false;
+    heredocRaw = false;
+    pendingHeredocs.clear();
+    stateStack.clear();
+    depthStack.clear();
+    macroHeaderSeen = false;
+    macroHeaderStart = -1;
+    macroBodyDepth = 0;
+    macroBodyAtLineStart = false;
+    macroControlDepth = 0;
+    macroNestingLevel = 0;
+    macroBodyBuffer.setLength(0);
+  }
+
   private static char closingChar(char open) {
     switch (open) {
       case '(': return ')';
@@ -1112,6 +1149,8 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
                              heredocRaw = ph.raw;
                              yybegin(HEREDOC_PREAMBLE);
                            } else {
+                             heredocId = "";
+                             heredocRaw = false;
                              yybegin(YYINITIAL);
                            }
                            return CrystalTypes.HEREDOC_END;
@@ -1127,6 +1166,8 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
                              heredocRaw = ph.raw;
                              yybegin(HEREDOC_PREAMBLE);
                            } else {
+                             heredocId = "";
+                             heredocRaw = false;
                              yybegin(YYINITIAL);
                            }
                            return CrystalTypes.HEREDOC_END;

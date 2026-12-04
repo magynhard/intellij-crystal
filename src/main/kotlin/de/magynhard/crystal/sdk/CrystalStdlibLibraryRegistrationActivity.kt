@@ -32,6 +32,8 @@ import com.intellij.openapi.vfs.VirtualFile
 class CrystalStdlibLibraryRegistrationActivity : ProjectActivity, DumbAware {
 
     override suspend fun execute(project: Project) {
+        if (!CrystalProjectDetector.isCrystalProject(project)) return
+        val wasCachedBeforeStartup = CrystalStdlibResolver.cachedStdlibPath(project) != null
         val roots = try {
             missingLibraryRoots(project)
         } catch (error: ProcessCanceledException) {
@@ -42,12 +44,27 @@ class CrystalStdlibLibraryRegistrationActivity : ProjectActivity, DumbAware {
             // without a trace beyond the platform's startup log.
             LOG.warn("Crystal stdlib library recovery failed for '${project.name}'", error)
             return
-        } ?: return
-        LOG.info(
-            "Crystal stdlib library missing from '${project.name}': " +
-                "re-attaching ${roots.size} source roots"
-        )
-        CrystalStdlibIndexRefresher.refresh(project, emptyList(), roots)
+        }
+        if (roots != null) {
+            LOG.info(
+                "Crystal stdlib library missing from '${project.name}': " +
+                    "re-attaching ${roots.size} source roots"
+            )
+            CrystalStdlibIndexRefresher.refresh(project, emptyList(), roots)
+            // Refreshing library roots can fire ModuleRootListener.rootsChanged and
+            // clear the stdlib cache; schedule a coalesced background re-warm so
+            // require-graph reads do not see a cold cache again.
+            if (CrystalStdlibResolver.cachedStdlibPath(project) == null) {
+                CrystalStdlibResolver.scheduleBackgroundDiscovery(project)
+            }
+        } else if (!wasCachedBeforeStartup && CrystalStdlibResolver.cachedStdlibPath(project) != null) {
+            // Startup published the stdlib root for the first time while editors may
+            // already have run a cold highlighting pass against a null root.
+            if (!project.isDisposed) {
+                com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project)
+                    .restart("Crystal stdlib discovered on startup")
+            }
+        }
     }
 
     /**

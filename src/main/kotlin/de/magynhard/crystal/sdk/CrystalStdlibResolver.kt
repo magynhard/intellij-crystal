@@ -1,14 +1,20 @@
 package de.magynhard.crystal.sdk
 
-import com.intellij.openapi.project.Project
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootEvent
 import com.intellij.openapi.roots.ModuleRootListener
-import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.util.concurrency.AppExecutorUtil
 import java.io.File
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
 
 /**
  * Resolves the Crystal standard library path by running `crystal env CRYSTAL_PATH`.
@@ -31,7 +37,17 @@ object CrystalStdlibResolver {
     private val TEST_VERSION_KEY = Key.create<VersionOverride>("crystal.stdlib.test.version")
     private val TEST_OVERRIDE_LOCK = Any()
 
-    private class DiscoveryState(var generation: Long = 0)
+    private class DiscoveryState(
+        var generation: Long = 0,
+        var inFlight: InFlightDiscovery? = null,
+    )
+
+    private class InFlightDiscovery(
+        val generation: Long,
+        val crystalPath: String,
+        val override: DiscoveryOverride?,
+        val future: CompletableFuture<VirtualFile?>,
+    )
 
     private data class DiscoveryAttempt(
         val generation: Long,
@@ -90,15 +106,138 @@ object CrystalStdlibResolver {
     }
 
     /**
+     * Triggers a coalesced, cancellable background discovery of the Crystal stdlib
+     * path without blocking the caller or running inside a read action.
+     *
+     * - Returns an already-completed future when the stdlib path is already cached.
+     * - Coalesces concurrent requests sharing the same `(generation, crystalPath,
+     *   override)` identity into a single discovery execution.
+     * - Cancels and restarts cleanly when [clearCachedStdlibPath] invalidates an
+     *   in-flight attempt (e.g. after an SDK change).
+     * - Invokes [onPublished] only when a newly discovered root is published for a
+     *   still-current attempt; stale, cancelled, disposed, null, and failed
+     *   discoveries never overwrite a newer root.
+     */
+    internal fun scheduleBackgroundDiscovery(
+        project: Project,
+        executor: Executor = AppExecutorUtil.getAppExecutorService(),
+        onPublished: (VirtualFile) -> Unit = { notifyStdlibPublished(project) },
+    ): CompletableFuture<VirtualFile?> {
+        val inFlight: InFlightDiscovery = synchronized(TEST_OVERRIDE_LOCK) {
+            if (project.isDisposed) return CompletableFuture.completedFuture(null)
+            cachedStdlibPath(project)?.let { return CompletableFuture.completedFuture(it) }
+            val state = discoveryState(project)
+            val crystalPath = CrystalSettings.getInstance(project).getEffectiveCrystalPath()
+            val override = project.getUserData(TEST_DISCOVERY_KEY)
+            val existing = state.inFlight
+            if (
+                existing != null &&
+                !existing.future.isDone &&
+                existing.generation == state.generation &&
+                existing.crystalPath == crystalPath &&
+                existing.override === override
+            ) {
+                return existing.future
+            }
+            existing?.future?.cancel(true)
+            val future = CompletableFuture<VirtualFile?>()
+            InFlightDiscovery(state.generation, crystalPath, override, future).also {
+                state.inFlight = it
+            }
+        }
+
+        try {
+            executor.execute {
+                var publishedRoot: VirtualFile? = null
+                try {
+                    if (inFlight.future.isCancelled || project.isDisposed || !isAttemptStillCurrent(project, inFlight)) {
+                        inFlight.future.complete(null)
+                        return@execute
+                    }
+                    val wasCached = cachedStdlibPath(project) != null
+                    val resolved = resolveStdlibPath(project)
+                    val stillCurrent =
+                        !inFlight.future.isCancelled &&
+                        !project.isDisposed &&
+                        isAttemptStillCurrent(project, inFlight)
+                    val result = if (stillCurrent) resolved else null
+                    if (result != null && !wasCached) {
+                        publishedRoot = result
+                    }
+                    synchronized(TEST_OVERRIDE_LOCK) {
+                        val state = project.getUserData(DISCOVERY_STATE_KEY)
+                        if (state?.inFlight === inFlight) {
+                            state.inFlight = null
+                        }
+                    }
+                    publishedRoot?.let { root ->
+                        if (!project.isDisposed) {
+                            try {
+                                onPublished(root)
+                            } catch (_: Throwable) {
+                                // Never fail discovery publication because of a listener side effect.
+                            }
+                        }
+                    }
+                    inFlight.future.complete(result)
+                } catch (cancelled: ProcessCanceledException) {
+                    inFlight.future.cancel(false)
+                    throw cancelled
+                } catch (_: CancellationException) {
+                    inFlight.future.cancel(false)
+                } catch (_: Throwable) {
+                    inFlight.future.complete(null)
+                } finally {
+                    synchronized(TEST_OVERRIDE_LOCK) {
+                        val state = project.getUserData(DISCOVERY_STATE_KEY)
+                        if (state?.inFlight === inFlight) {
+                            state.inFlight = null
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            synchronized(TEST_OVERRIDE_LOCK) {
+                val state = project.getUserData(DISCOVERY_STATE_KEY)
+                if (state?.inFlight === inFlight) {
+                    state.inFlight = null
+                }
+            }
+            inFlight.future.complete(null)
+        }
+        return inFlight.future
+    }
+
+    private fun isAttemptStillCurrent(project: Project, attempt: InFlightDiscovery): Boolean =
+        synchronized(TEST_OVERRIDE_LOCK) {
+            if (project.isDisposed) return@synchronized false
+            val state = discoveryState(project)
+            state.generation == attempt.generation &&
+                project.getUserData(TEST_DISCOVERY_KEY) === attempt.override &&
+                attempt.override?.active != false &&
+                CrystalSettings.getInstance(project).getEffectiveCrystalPath() == attempt.crystalPath
+        }
+
+    private fun notifyStdlibPublished(project: Project) {
+        if (project.isDisposed) return
+        DaemonCodeAnalyzer.getInstance(project).restart("Crystal stdlib discovered")
+    }
+
+    /**
      * Clears the cached stdlib path. Call when the configured Crystal SDK
      * path changes (e.g. from `CrystalSettingsConfigurable.apply`), so the
      * next call to [resolveStdlibPath] re-runs `crystal env CRYSTAL_PATH`.
      */
     fun clearCachedStdlibPath(project: Project) {
-        synchronized(TEST_OVERRIDE_LOCK) {
+        val cancelled: CompletableFuture<VirtualFile?>? = synchronized(TEST_OVERRIDE_LOCK) {
             project.putUserData(STDLIB_PATH_KEY, null)
-            discoveryState(project).generation++
+            val state = discoveryState(project)
+            state.generation++
+            val previous = state.inFlight
+            state.inFlight = null
+            previous?.future
         }
+        cancelled?.cancel(true)
     }
 
     internal fun publishStdlibPath(project: Project, root: VirtualFile): VirtualFile {
@@ -136,7 +275,10 @@ object CrystalStdlibResolver {
         val frame = synchronized(TEST_OVERRIDE_LOCK) {
             DiscoveryOverride(discovery, project.getUserData(TEST_DISCOVERY_KEY)).also {
                 project.putUserData(TEST_DISCOVERY_KEY, it)
-                discoveryState(project).generation++
+                val state = discoveryState(project)
+                state.generation++
+                state.inFlight?.future?.cancel(true)
+                state.inFlight = null
             }
         }
         Disposer.register(parentDisposable) {
@@ -145,7 +287,10 @@ object CrystalStdlibResolver {
                 if (project.getUserData(TEST_DISCOVERY_KEY) === frame) {
                     project.putUserData(TEST_DISCOVERY_KEY, generateSequence(frame.previous) { it.previous }.firstOrNull { it.active })
                 }
-                discoveryState(project).generation++
+                val state = discoveryState(project)
+                state.generation++
+                state.inFlight?.future?.cancel(true)
+                state.inFlight = null
             }
         }
     }

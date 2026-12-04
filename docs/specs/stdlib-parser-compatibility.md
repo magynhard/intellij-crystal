@@ -8,8 +8,14 @@ terminate a PEG repetition and leave every later declaration in an error tail;
 downstream resolution and inspections then report unrelated false positives.
 
 The compatibility milestone therefore removes the source grammar gaps instead
-of adding broad parser recovery. `recoverWhile`, catch-all grammar alternatives,
-error suppression, and parser-error allowlists are forbidden.
+of adding broad parser recovery. `recoverWhile`, silent catch-all grammar
+alternatives, error suppression, and parser-error allowlists are forbidden.
+Container loops (`top_level_statement`, `class_member`, `enum_member`,
+`lib_*_member`, `statement_or_separator`) may end with explicit error-emitting
+recovery predicates (`<<recoverTopLevelStatement>>`, `<<recoverClassMember>>`,
+`<<recoverStatement>>`) solely to contain genuine syntax errors during live
+editing; they are tried strictly last, never match valid input, and always
+produce a `PsiErrorElement`, so the zero-error audit gate stays unchanged.
 
 ## Pinned Distribution
 
