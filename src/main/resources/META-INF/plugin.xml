@@ -106,6 +106,10 @@
 ]]></description>
 
     <change-notes><![CDATA[
+<h3>0.3.4</h3>
+<ul>
+  <li><b>Plugin icon</b> — the background now fades radially from a wide, bright gold center to a slightly darker gold edge.</li>
+</ul>
 <h3>0.3.3</h3>
 <ul>
   <li><b>Debugger compatibility with IntelliJ IDEA 2026.3</b> — fixes the DAP breakpoint initialization error on build 263 while preserving line and exception breakpoints on 2026.2.</li>

@@ -2,14 +2,10 @@
 
 All notable changes to the Crystal Language Plugin for JetBrains IDEs will be documented in this file.
 
-## [0.3.4] — 2026-xx-yy
-### Added
-
-### Bug Fixes
-
+## [0.3.4] — 2026-12-04
 ### Changed
 
-- **Plugin icon** — the background now fades radially from a wide, bright gold center to a slightly darker gold edge.
+- **[Plugin icon](docs/changelog/2026-12-04_0.3.4.md)**
 
 ## [0.3.3] — 2026-12-04
 ### Added
