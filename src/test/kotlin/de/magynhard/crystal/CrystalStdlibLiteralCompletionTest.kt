@@ -78,6 +78,10 @@ class CrystalStdlibLiteralCompletionTest : BasePlatformTestCase() {
             "Int literal DOT completion should offer stdlib methods, got: $names",
             names.contains("to_s"),
         )
+        assertTrue(
+            "Int literal DOT completion should traverse Comparable(Number), got: $names",
+            names.contains("clamp"),
+        )
     }
 
     fun testFloatLiteralDotCompletionOffersFloatMethods() {
@@ -89,6 +93,10 @@ class CrystalStdlibLiteralCompletionTest : BasePlatformTestCase() {
         assertTrue(
             "Float literal DOT completion should offer stdlib methods, got: $names",
             names.contains("round"),
+        )
+        assertTrue(
+            "Float literal DOT completion should traverse Comparable(Number), got: $names",
+            names.contains("clamp"),
         )
     }
 

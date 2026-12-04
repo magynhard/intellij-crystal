@@ -41,6 +41,7 @@ abstract class EcrBodyInjectionHost(
         val tag = PsiTreeUtil.findChildOfType(tempFile, CrystalEcrEcrTag::class.java)
             ?: error("Failed to parse updated ECR body: $content")
         val newBody = tag.ecrBody
+            ?: error("Updated ECR tag contains no body: $content")
         return newBody as PsiLanguageInjectionHost
     }
 

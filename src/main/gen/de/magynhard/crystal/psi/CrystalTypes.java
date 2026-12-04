@@ -11,6 +11,7 @@ import de.magynhard.crystal.psi.impl.*;
 public interface CrystalTypes {
 
   IElementType ALIAS_DEFINITION = CrystalStubElementTypeFactory.create("ALIAS_DEFINITION");
+  IElementType ALIGNOF_EXPRESSION = new CrystalElementType("ALIGNOF_EXPRESSION");
   IElementType ANNOTATION_DEFINITION = CrystalStubElementTypeFactory.create("ANNOTATION_DEFINITION");
   IElementType ANNOTATION_USAGE = new CrystalElementType("ANNOTATION_USAGE");
   IElementType ARGUMENT = new CrystalElementType("ARGUMENT");
@@ -57,6 +58,7 @@ public interface CrystalTypes {
   IElementType IMPLICIT_OBJECT_CALL = new CrystalElementType("IMPLICIT_OBJECT_CALL");
   IElementType INCLUDE_STATEMENT = new CrystalElementType("INCLUDE_STATEMENT");
   IElementType INDEXED_ASSIGNMENT = new CrystalElementType("INDEXED_ASSIGNMENT");
+  IElementType INSTANCE_ALIGNOF_EXPRESSION = new CrystalElementType("INSTANCE_ALIGNOF_EXPRESSION");
   IElementType INSTANCE_SIZEOF_EXPRESSION = new CrystalElementType("INSTANCE_SIZEOF_EXPRESSION");
   IElementType INSTANCE_VAR_ACCESS = new CrystalElementType("INSTANCE_VAR_ACCESS");
   IElementType IN_CLAUSE = new CrystalElementType("IN_CLAUSE");
@@ -130,6 +132,7 @@ public interface CrystalTypes {
 
   IElementType ABSTRACT = new CrystalTokenType("ABSTRACT");
   IElementType ALIAS = new CrystalTokenType("ALIAS");
+  IElementType ALIGNOF = new CrystalTokenType("ALIGNOF");
   IElementType AMPERSAND = new CrystalTokenType("AMPERSAND");
   IElementType AMPERSAND_ASSIGN = new CrystalTokenType("AMPERSAND_ASSIGN");
   IElementType AND_AND = new CrystalTokenType("AND_AND");
@@ -193,6 +196,7 @@ public interface CrystalTypes {
   IElementType IF = new CrystalTokenType("IF");
   IElementType IN = new CrystalTokenType("IN");
   IElementType INCLUDE = new CrystalTokenType("INCLUDE");
+  IElementType INSTANCE_ALIGNOF = new CrystalTokenType("INSTANCE_ALIGNOF");
   IElementType INSTANCE_SIZEOF = new CrystalTokenType("INSTANCE_SIZEOF");
   IElementType INSTANCE_VAR = new CrystalTokenType("INSTANCE_VAR");
   IElementType INTEGER_LITERAL = new CrystalTokenType("INTEGER_LITERAL");
@@ -303,6 +307,9 @@ public interface CrystalTypes {
       IElementType type = node.getElementType();
       if (type == ALIAS_DEFINITION) {
         return new CrystalAliasDefinitionImpl(node);
+      }
+      else if (type == ALIGNOF_EXPRESSION) {
+        return new CrystalAlignofExpressionImpl(node);
       }
       else if (type == ANNOTATION_DEFINITION) {
         return new CrystalAnnotationDefinitionImpl(node);
@@ -441,6 +448,9 @@ public interface CrystalTypes {
       }
       else if (type == INDEXED_ASSIGNMENT) {
         return new CrystalIndexedAssignmentImpl(node);
+      }
+      else if (type == INSTANCE_ALIGNOF_EXPRESSION) {
+        return new CrystalInstanceAlignofExpressionImpl(node);
       }
       else if (type == INSTANCE_SIZEOF_EXPRESSION) {
         return new CrystalInstanceSizeofExpressionImpl(node);

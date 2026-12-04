@@ -488,8 +488,9 @@ The Crystal code inside `<% %>` tags is not parsed as Crystal by default — the
 #### Architecture
 
 1. **`EcrBodyInjectionHost`** (mixin on `ecrBody` BNF rule) — implements `PsiLanguageInjectionHost`, making each `ecrBody` PSI element a valid injection host.
-2. **`CrystalEcrInjector`** (registered via `<multiHostInjector>`) — a `MultiHostInjector` that injects `CrystalLanguage` into every `CrystalEcrEcrBody` element, using `LiteralTextEscaper.createSimple()` since the body content is raw Crystal code with no escaping.
-3. IntelliJ creates an **injected Crystal PSI** inside each `<% %>` tag, which enables:
+2. **`CrystalEcrInjector`** (registered via `<multiHostInjector>`) — anchored on the non-`PsiFile` `ecrDocument` composite root so it injects all non-blank `CrystalEcrEcrBody` hosts in document order as **one** coherent virtual `CrystalFile` (separated by newlines). This keeps block-spanning control flow (`<% content_for "meta" do %> ... <% end %>`, `<% items.each do |item| %> ... <% end %>`) and cross-tag local variables syntactically valid and visible across tags without false parse or unused-variable diagnostics.
+3. Trim-mode closing tags (`-%>`) tokenize directly as `ECR_TAG_END`, and `<%# ... %>` comments use a dedicated `<IN_COMMENT>` lexer state emitting `ECR_COMMENT` so comment text is never injected as Crystal code.
+4. IntelliJ creates the **injected Crystal PSI** across the template's `<% %>` / `<%= %>` tags, which enables:
    - **Syntax highlighting** — Crystal keywords, strings, numbers, operators, etc. are properly highlighted (no longer gray/comment-colored)
    - **Code completion** (Ctrl+Space) — class names (`Int32`, `String`), methods, local variables, dot-completion, type annotations
    - Injected DOT completion uses the same exact receiver dispatch as `.cr` files for type objects, grouped literals/value expressions, and conservative unknown-receiver suppression
@@ -503,7 +504,9 @@ The Crystal code inside `<% %>` tags is not parsed as Crystal by default — the
 #### BNF Rule
 
 ```
-ecrBody ::= ECR_RAW {
+ecrDocument ::= ecrPart*
+ecrTag ::= ECR_TAG_BEGIN [ecrBody | ECR_COMMENT+] ECR_TAG_END
+ecrBody ::= ECR_RAW+ {
   mixin = "de.magynhard.crystal.ecr.psi.impl.EcrBodyInjectionHost"
 }
 ```

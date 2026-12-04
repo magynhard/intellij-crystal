@@ -8,6 +8,7 @@ import com.intellij.icons.AllIcons
 import com.intellij.navigation.ItemPresentation
 import com.intellij.navigation.NavigationItem
 import com.intellij.psi.PsiElement
+import com.intellij.psi.util.PsiTreeUtil
 import de.magynhard.crystal.ecr.EmbeddedCrystalFile
 import de.magynhard.crystal.ecr.psi.CrystalEcrEcrPart
 import de.magynhard.crystal.ecr.psi.CrystalEcrEcrTag
@@ -21,7 +22,7 @@ class EcrStructureViewElement(private val element: PsiElement) :
         return when (element) {
             is EmbeddedCrystalFile -> element.presentation ?: PresentationData(element.name, null, null, null)
             is CrystalEcrEcrTag -> {
-                val content = element.ecrBody.text
+                val content = element.ecrBody?.text ?: element.text.removePrefix("<%").removeSuffix("%>")
                 val preview = content.take(50).replace("\n", " ").trim()
                 PresentationData("<% $preview %>", null, AllIcons.Nodes.Tag, null)
             }
@@ -32,8 +33,7 @@ class EcrStructureViewElement(private val element: PsiElement) :
     override fun getChildren(): Array<TreeElement> {
         return when (element) {
             is EmbeddedCrystalFile -> {
-                val tags = element.children
-                    .filterIsInstance<CrystalEcrEcrPart>()
+                val tags = PsiTreeUtil.findChildrenOfType(element, CrystalEcrEcrPart::class.java)
                     .mapNotNull { it.ecrTag }
                     .map { EcrStructureViewElement(it) }
                 if (CrystalInstanceVariableExtractor.extractAll(element).isEmpty()) {

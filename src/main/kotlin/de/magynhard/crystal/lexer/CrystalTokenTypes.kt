@@ -16,7 +16,7 @@ object CrystalTokenTypes {
 
     // Token sets (referencing CrystalTypes — the single source of truth)
     @JvmField val KEYWORDS = TokenSet.create(
-        CrystalTypes.ABSTRACT, CrystalTypes.ALIAS, CrystalTypes.ANNOTATION,
+        CrystalTypes.ABSTRACT, CrystalTypes.ALIAS, CrystalTypes.ALIGNOF, CrystalTypes.ANNOTATION,
         CrystalTypes.AS, CrystalTypes.AS_QUESTION, CrystalTypes.ASM,
         CrystalTypes.BEGIN, CrystalTypes.BREAK, CrystalTypes.CASE,
         CrystalTypes.CLASS, CrystalTypes.DEF, CrystalTypes.DO,
@@ -24,7 +24,7 @@ object CrystalTokenTypes {
         CrystalTypes.ENSURE, CrystalTypes.ENUM, CrystalTypes.EXTEND,
         CrystalTypes.FALSE, CrystalTypes.FOR, CrystalTypes.FORALL, CrystalTypes.FUN,
         CrystalTypes.IF, CrystalTypes.IN, CrystalTypes.INCLUDE,
-        CrystalTypes.INSTANCE_SIZEOF, CrystalTypes.IS_A,
+        CrystalTypes.INSTANCE_ALIGNOF, CrystalTypes.INSTANCE_SIZEOF, CrystalTypes.IS_A,
         CrystalTypes.LIB, CrystalTypes.MACRO, CrystalTypes.MODULE,
         CrystalTypes.NEXT, CrystalTypes.NIL, CrystalTypes.NIL_QUESTION,
         CrystalTypes.OF, CrystalTypes.OFFSETOF, CrystalTypes.OUT,

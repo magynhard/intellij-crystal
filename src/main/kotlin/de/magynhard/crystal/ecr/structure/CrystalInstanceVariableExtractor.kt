@@ -2,6 +2,7 @@ package de.magynhard.crystal.ecr.structure
 
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
+import com.intellij.psi.util.PsiTreeUtil
 import de.magynhard.crystal.ecr.EmbeddedCrystalFile
 import de.magynhard.crystal.ecr.psi.CrystalEcrEcrPart
 
@@ -18,8 +19,7 @@ object CrystalInstanceVariableExtractor {
 
         val firstOccurrences = mutableMapOf<String, Int>()
 
-        file.children
-            .filterIsInstance<CrystalEcrEcrPart>()
+        PsiTreeUtil.findChildrenOfType(file, CrystalEcrEcrPart::class.java)
             .forEach { part ->
                 part.ecrTag?.ecrBody?.let { body ->
                     val regex = Regex("@[a-zA-Z_][a-zA-Z0-9_]*")

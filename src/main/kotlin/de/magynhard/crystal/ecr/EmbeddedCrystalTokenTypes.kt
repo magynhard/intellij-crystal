@@ -8,5 +8,9 @@ object EmbeddedCrystalTokenTypes {
     @JvmField val BAD_CHARACTER = com.intellij.psi.TokenType.BAD_CHARACTER
     @JvmField val OUTER = TokenSet.create(EmbeddedCrystalTypes.ECR_OUTER)
     @JvmField val TAGS = TokenSet.create(
-        EmbeddedCrystalTypes.ECR_TAG_BEGIN, EmbeddedCrystalTypes.ECR_TAG_END, EmbeddedCrystalTypes.ECR_RAW)
+        EmbeddedCrystalTypes.ECR_TAG_BEGIN,
+        EmbeddedCrystalTypes.ECR_TAG_END,
+        EmbeddedCrystalTypes.ECR_RAW,
+        EmbeddedCrystalTypes.ECR_COMMENT,
+    )
 }

@@ -4,6 +4,7 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiNameIdentifierOwner
 import com.intellij.psi.PsiWhiteSpace
+import de.magynhard.crystal.analysis.CrystalTypeIdentity
 import de.magynhard.crystal.analysis.CrystalTypeResolution
 import de.magynhard.crystal.analysis.CrystalTypeResolutionSession
 import de.magynhard.crystal.psi.*
@@ -24,7 +25,7 @@ internal object CrystalExactReceiverTypeResolver {
         return when (receiverElement) {
             is CrystalVariableReference -> resolveLocal(receiverElement, call, session)
             is CrystalInstanceVarAccess -> resolveInstanceVariable(receiverElement, call, session)
-            is CrystalClassVarAccess -> null
+            is CrystalClassVarAccess -> resolveClassVariable(receiverElement, call, session)
             else -> {
                 if (isDirectlyTypedReceiver(receiverElement)) {
                     resolveLiteralReceiver(receiverElement, call, session)
@@ -335,15 +336,102 @@ internal object CrystalExactReceiverTypeResolver {
     ): ExactReceiverType? {
         val name = receiver.name ?: return null
         val enclosingType = CrystalPsiUtils.getEnclosingType(call) ?: return null
-        val declarations = mutableListOf<CrystalTypeReference>()
-        val assignments = mutableListOf<CrystalAssignment>()
-        collectInstanceVariableEvidence(enclosingType, enclosingType, name, declarations, assignments)
+        val localDeclarations = mutableListOf<CrystalTypeReference>()
+        val localAssignments = mutableListOf<CrystalAssignment>()
+        var localMacroControlled = false
+        collectInstanceVariableEvidence(
+            enclosingType,
+            enclosingType,
+            name,
+            localDeclarations,
+            localAssignments,
+            onMacroControlled = { localMacroControlled = true },
+        )
+        if (localMacroControlled) return null
 
-        if (declarations.isNotEmpty()) {
-            return resolveConsistentTypes(declarations.map { resolveExactTypeReference(it, call, session) })
+        val enclosingQualifiedName = CrystalPsiUtils.buildQualifiedName(enclosingType)
+        val ancestors = enclosingQualifiedName?.let { qualified ->
+            session.collectInstanceAncestorDeclarations(
+                CrystalTypeIdentity(qualified.substringAfterLast("::"), qualified)
+            )
         }
-        if (assignments.isEmpty()) return null
-        return resolveConsistentTypes(assignments.map { resolveAssignment(it, call, session) })
+
+        if (localDeclarations.isNotEmpty()) {
+            val localType = resolveConsistentTypes(
+                localDeclarations.map { resolveExactTypeReference(it, it, session) }
+            ) ?: return null
+            if (ancestors != null && ancestors.complete) {
+                val inheritedDeclarations = mutableListOf<CrystalTypeReference>()
+                val inheritedAssignments = mutableListOf<CrystalAssignment>()
+                var inheritedMacroControlled = false
+                for (ancestor in ancestors.declarations) {
+                    if (ancestor === enclosingType) continue
+                    collectInstanceVariableEvidence(
+                        ancestor,
+                        ancestor,
+                        name,
+                        inheritedDeclarations,
+                        inheritedAssignments,
+                        onMacroControlled = { inheritedMacroControlled = true },
+                    )
+                }
+                if (inheritedMacroControlled) return null
+                if (inheritedDeclarations.isNotEmpty()) {
+                    val inheritedType = resolveConsistentTypes(
+                        inheritedDeclarations.map { resolveExactTypeReference(it, it, session) }
+                    ) ?: return null
+                    if (inheritedType != localType) return null
+                }
+            }
+            return localType
+        }
+
+        if (ancestors != null && ancestors.complete) {
+            val allDeclarations = mutableListOf<CrystalTypeReference>()
+            val allAssignments = mutableListOf<CrystalAssignment>()
+            var macroControlled = false
+            for (declaration in ancestors.declarations) {
+                collectInstanceVariableEvidence(
+                    declaration,
+                    declaration,
+                    name,
+                    allDeclarations,
+                    allAssignments,
+                    onMacroControlled = { macroControlled = true },
+                )
+            }
+            if (macroControlled) return null
+            if (allDeclarations.isNotEmpty()) {
+                val declaredType = resolveConsistentTypes(
+                    allDeclarations.map { resolveExactTypeReference(it, it, session) }
+                ) ?: return null
+                // If local subclass writes explicitly resolve to a conflicting exact type, suppress.
+                if (localAssignments.any { assignment ->
+                        val assigned = resolveAssignment(assignment, call, session)
+                        assigned != null && assigned != declaredType
+                    }) {
+                    return null
+                }
+                return declaredType
+            }
+            if (allAssignments.isEmpty()) return null
+            return resolveConsistentTypes(allAssignments.map { resolveAssignment(it, call, session) })
+        }
+
+        // Incomplete hierarchy (e.g. unresolved superclass/include or cross-file reopening):
+        // suppress when explicit ancestor edges exist that could also write `@name`.
+        if (hasExplicitAncestorEdges(enclosingType)) return null
+        if (localAssignments.isEmpty()) return null
+        return resolveConsistentTypes(localAssignments.map { resolveAssignment(it, call, session) })
+    }
+
+    private fun hasExplicitAncestorEdges(type: PsiElement): Boolean = when (type) {
+        is CrystalClassDefinition -> type.superclassClause != null ||
+            type.classBody?.includeStatementList.orEmpty().isNotEmpty()
+        is CrystalStructDefinition -> type.superclassClause != null ||
+            type.classBody?.includeStatementList.orEmpty().isNotEmpty()
+        is CrystalModuleDefinition -> type.classBody?.includeStatementList.orEmpty().isNotEmpty()
+        else -> false
     }
 
     private fun collectInstanceVariableEvidence(
@@ -351,25 +439,114 @@ internal object CrystalExactReceiverTypeResolver {
         rootType: PsiElement,
         name: String,
         declarations: MutableList<CrystalTypeReference>,
-        assignments: MutableList<CrystalAssignment>
+        assignments: MutableList<CrystalAssignment>,
+        onMacroControlled: () -> Unit = {},
     ) {
         if (element !== rootType && isTypeBoundary(element)) return
 
         when (element) {
             is CrystalPropertyDeclaration -> {
-                if (element.instanceVarAccess?.name == name) declarations.add(element.typeReference)
+                if (element.instanceVarAccess?.name == name) {
+                    if (CrystalPsiUtils.isInsideMacroControlRegion(element)) {
+                        onMacroControlled()
+                        return
+                    }
+                    declarations.add(element.typeReference)
+                }
             }
             is CrystalParameter -> {
                 if (element.instanceVarAccess?.name == name && element.typeReference != null) {
+                    if (CrystalPsiUtils.isInsideMacroControlRegion(element)) {
+                        onMacroControlled()
+                        return
+                    }
                     declarations.add(element.typeReference!!)
                 }
             }
             is CrystalAssignment -> {
-                if (element.instanceVarAccess?.name == name) assignments.add(element)
+                if (element.instanceVarAccess?.name == name) {
+                    if (CrystalPsiUtils.isInsideMacroControlRegion(element)) {
+                        onMacroControlled()
+                        return
+                    }
+                    assignments.add(element)
+                }
             }
         }
         element.children.forEach {
-            collectInstanceVariableEvidence(it, rootType, name, declarations, assignments)
+            collectInstanceVariableEvidence(it, rootType, name, declarations, assignments, onMacroControlled)
+        }
+    }
+
+    private fun resolveClassVariable(
+        receiver: CrystalClassVarAccess,
+        call: CrystalDotCallAccess,
+        session: CrystalTypeResolutionSession,
+    ): ExactReceiverType? {
+        val name = receiver.name ?: return null
+        val enclosingType = CrystalPsiUtils.getEnclosingType(call) ?: return null
+        val declarations = mutableListOf<CrystalTypeReference>()
+        val assignments = mutableListOf<CrystalAssignment>()
+        var macroControlled = false
+        collectClassVariableEvidence(
+            enclosingType,
+            enclosingType,
+            name,
+            declarations,
+            assignments,
+            onMacroControlled = { macroControlled = true },
+        )
+        if (macroControlled) return null
+        if (declarations.isEmpty() && assignments.isEmpty()) return null
+
+        val evidence = buildList {
+            declarations.forEach { add(resolveExactTypeReference(it, it, session)) }
+            assignments.forEach { add(resolveAssignment(it, call, session)) }
+        }
+        return resolveConsistentTypes(evidence)
+    }
+
+    private fun collectClassVariableEvidence(
+        element: PsiElement,
+        rootType: PsiElement,
+        name: String,
+        declarations: MutableList<CrystalTypeReference>,
+        assignments: MutableList<CrystalAssignment>,
+        onMacroControlled: () -> Unit,
+    ) {
+        if (element !== rootType && isTypeBoundary(element)) return
+
+        when (element) {
+            is CrystalPropertyDeclaration -> {
+                if (element.classVarAccess?.name == name) {
+                    if (CrystalPsiUtils.isInsideMacroControlRegion(element)) {
+                        onMacroControlled()
+                        return
+                    }
+                    declarations.add(element.typeReference)
+                }
+            }
+            is CrystalParameter -> {
+                if (element.classVarAccess?.name == name && element.typeReference != null) {
+                    if (CrystalPsiUtils.isInsideMacroControlRegion(element)) {
+                        onMacroControlled()
+                        return
+                    }
+                    declarations.add(element.typeReference!!)
+                }
+            }
+            is CrystalAssignment -> {
+                if (element.classVarAccess?.name == name) {
+                    if (CrystalPsiUtils.isInsideMacroControlRegion(element)) {
+                        onMacroControlled()
+                        return
+                    }
+                    assignments.add(element)
+                }
+            }
+        }
+        element.children.forEach {
+            collectClassVariableEvidence(it, rootType, name, declarations, assignments, onMacroControlled)
         }
     }
 
@@ -393,7 +570,7 @@ internal object CrystalExactReceiverTypeResolver {
 
     private fun resolveExactTypeReference(
         typeReference: CrystalTypeReference,
-        call: CrystalDotCallAccess,
+        context: PsiElement,
         session: CrystalTypeResolutionSession,
     ): ExactReceiverType? {
         val exactReference = unwrapParenthesizedTypeReference(typeReference) ?: return null
@@ -403,7 +580,7 @@ internal object CrystalExactReceiverTypeResolver {
         val significantChildren = directSignificantChildren(exactReference)
         if (significantChildren.any { it !is CrystalTypePath && it !is CrystalTypeArguments }) return null
         if (significantChildren.count { it is CrystalTypePath } != 1) return null
-        return resolveTypeIdentity(typePath.text.filterNot(Char::isWhitespace), call, session)
+        return resolveTypeIdentity(typePath.text.filterNot(Char::isWhitespace), context, session)
     }
 
     private fun unwrapParenthesizedTypeReference(typeReference: CrystalTypeReference): CrystalTypeReference? {

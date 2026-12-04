@@ -1633,6 +1633,19 @@ methods. Stub version 26 invalidates persisted pre-fix results. The focused
 declarations without `PsiErrorElement`; resolution and full hover-provider
 regressions cover the following `LSP::CompletionItem` struct.
 
+## `alignof`, `instance_alignof`, `offsetof` Tuple Index, And `select` Separators
+
+Crystal 1.x defines `alignof(Type)` and `instance_alignof(Type)` as keyword
+pseudo-methods taking a full `type_reference` (just like `sizeof` /
+`instance_sizeof`) and evaluating to `Int32`. `Crystal.flex` lexes `alignof` and
+`instance_alignof` as dedicated keyword tokens (`ALIGNOF`, `INSTANCE_ALIGNOF`),
+and `Crystal.bnf` parses them via `alignof_expression` /
+`instance_alignof_expression`. `offsetof_expression` additionally accepts an
+integer tuple index (`offsetof({Int32, String}, 1)`), and `select_statement`
+accepts semicolon separators after `select` (`select; when ...; end`) while
+retaining `select` as a valid bare-call callee (`select { |x| ... }`). Covered
+by `CrystalAlignofAndSelectTest`.
+
 ## Release Gates
 
 The indexed corpus reaches zero errors before work moves to the complete

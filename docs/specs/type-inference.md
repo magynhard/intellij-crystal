@@ -204,17 +204,21 @@ their structured rendered types, including ordered element/key/value unions. Unk
 members make the collection unknown.
 
 Index reads resolve through the receiver's collection type: `Array(T)`, `Slice(T)`, and
-`StaticArray(T, N)` yield `T`, `Hash(K, V)` yields `V`, `String` yields `Char`, and `Tuple(...)`
-yields the literal-indexed element (or the union of every element for a dynamic index). A range or
-multi-argument index yields the container again (`arr[1..2]` is an `Array`, `str[1, 2]` a `String`),
-and the nil-safe `[]?` postfix adds `Nil` to the element (`arr[i]?` is `T | Nil`). Chained indexes
-(`matrix[row][col]`) resolve one step at a time. Collections outside the name table (`Deque(T)`,
-the `Indexable` modules, and user types with their own `def [](...)`) resolve the element through
-the shared exact call resolver's `[]` overload return annotation, so no name-only guess is made.
-Unknown receivers and unsupported collections stay `Unknown`; the resolver never falls back to the
-receiver type for an element read. An indexed receiver seeds a following dot-call chain with the
-element type, so `lines[0].strip` and `by_name["a"].value` resolve through the element's methods
-instead of degrading to `Unknown`.
+`StaticArray(T, N)` yield `T`, `Hash(K, V)` yields `V`, `String` yields `String` for `Regex` or
+`String` index arguments (or `Char | String` for mixed unions) and `Char` for integer/`Char`
+indexes, and `Tuple(...)` yields the literal-indexed element when in bounds (the union of every
+element for a dynamic index, and `Unknown` for out-of-bounds literal indexes). Range and
+multi-argument `[]` reads first dispatch through exact, annotated `[]` overload return types
+before falling back to compiler-proven container fast paths (`Array`, `Slice`, `String`); unsupported
+containers such as `StaticArray[0..1]` stay `Unknown` rather than blindly returning the receiver
+type. The nil-safe `[]?` postfix adds `Nil` to the element (`arr[i]?` is `T | Nil`, `s[/re/]?` is
+`String | Nil`). Chained indexes (`matrix[row][col]`) resolve one step at a time. Collections
+outside the name table (`Deque(T)`, the `Indexable` modules, and user types with their own
+`def [](...)`) resolve the element through the shared exact call resolver's `[]` overload return
+annotation, so no name-only guess is made. Unknown receivers and unsupported collections stay
+`Unknown`; the resolver never falls back to the receiver type for an element read. An indexed
+receiver seeds a following dot-call chain with the element type, so `lines[0].strip` and
+`by_name["a"].value` resolve through the element's methods instead of degrading to `Unknown`.
 
 Crystal's nilable shorthand `T?` is expanded to `T | Nil` while annotations, parameters, and return
 types are parsed, so a nilable generic (`Array(String)?`) participates in element extraction and
@@ -227,9 +231,16 @@ the same structured execution result, so a terminating arm contributes its retur
 assignment value. Missing `else` paths contribute `Nil`. Every `elsif`, `when`, `in`, and rescue
 path participates in source order; a reachable unknown path makes the result unknown.
 
-Simple indexed assignments have the value of their RHS. Postfix `if`/`unless` adds `Nil` for the
-skipped path, and postfix `rescue` merges the successful RHS with the handler value. Compound
-indexed assignment values remain `Unknown` until the getter and operator can resolve exactly.
+Simple indexed assignments have the value of their RHS. Compound indexed assignments (both direct
+and parenthesized) resolve the indexed getter first and combine it with the RHS through exact
+semantics: `||=` merges non-nil element types with the RHS, `&&=` preserves `Nil` (and `Bool` when
+applicable) alongside the RHS because Crystal expands `target[i] &&= rhs` through `[]?`, and binary
+compound operators (`+=`, `-=`, `*=`, etc.) dispatch through the binary operator resolver (staying
+`Unknown` when getter, RHS, or operator cannot resolve cleanly). Postfix `if`/`unless` adds `Nil`
+for the skipped path, and postfix `rescue` merges the successful value with the handler value.
+`alignof(T)` and `instance_alignof(T)` resolve to `Int32` alongside `sizeof` / `instance_sizeof` /
+`offsetof`. Inherited generic module/superclass return annotations also substitute bindings through
+implicit primitive superclasses (e.g. `Int32` → `Int` → `Number` → `Comparable(Number)`).
 
 Logical operators return values, not a fixed `Bool`:
 

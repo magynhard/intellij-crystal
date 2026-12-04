@@ -12,6 +12,10 @@ public class CrystalVisitor extends PsiElementVisitor {
     visitNamedElement(o);
   }
 
+  public void visitAlignofExpression(@NotNull CrystalAlignofExpression o) {
+    visitPsiElement(o);
+  }
+
   public void visitAnnotationDefinition(@NotNull CrystalAnnotationDefinition o) {
     visitNamedElement(o);
   }
@@ -197,6 +201,10 @@ public class CrystalVisitor extends PsiElementVisitor {
   }
 
   public void visitIndexedAssignment(@NotNull CrystalIndexedAssignment o) {
+    visitPsiElement(o);
+  }
+
+  public void visitInstanceAlignofExpression(@NotNull CrystalInstanceAlignofExpression o) {
     visitPsiElement(o);
   }
 

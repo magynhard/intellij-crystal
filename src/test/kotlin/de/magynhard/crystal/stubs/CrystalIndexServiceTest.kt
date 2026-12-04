@@ -1,6 +1,8 @@
 package de.magynhard.crystal.stubs
 
+import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.search.GlobalSearchScope
+import com.intellij.testFramework.IndexingTestUtil
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.util.Processor
@@ -336,8 +338,10 @@ class CrystalIndexServiceTest : BasePlatformTestCase() {
         // NOTE: the processor must always return true: Set.add returns false
         // for duplicate keys, which would abort the enumeration early.
         val index = FileBasedIndex.getInstance()
+        PsiDocumentManager.getInstance(project).commitAllDocuments()
         index.requestReindex(included.virtualFile)
         index.requestReindex(excluded.virtualFile)
+        IndexingTestUtil.waitUntilIndexesAreReady(project)
         val names = mutableSetOf<String>()
         val deadline = System.currentTimeMillis() + 30_000
         while (true) {

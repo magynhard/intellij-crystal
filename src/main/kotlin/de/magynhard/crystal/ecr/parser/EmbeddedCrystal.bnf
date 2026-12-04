@@ -10,10 +10,11 @@
   tokenTypeClass="de.magynhard.crystal.ecr.EmbeddedCrystalTokenType"
 }
 
-ecrFile ::= ecrPart*
+ecrFile ::= ecrDocument
+ecrDocument ::= ecrPart*
 ecrPart ::= ecrText | ecrTag
 ecrText ::= ECR_OUTER
-ecrTag ::= ECR_TAG_BEGIN ecrBody ECR_TAG_END
-ecrBody ::= ECR_RAW {
+ecrTag ::= ECR_TAG_BEGIN [ecrBody | ECR_COMMENT+] ECR_TAG_END
+ecrBody ::= ECR_RAW+ {
   mixin = "de.magynhard.crystal.ecr.psi.impl.EcrBodyInjectionHost"
 }

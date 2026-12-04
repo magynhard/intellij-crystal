@@ -1243,6 +1243,264 @@ class CrystalExactReceiverTypeResolverTest : BasePlatformTestCase() {
         }
     }
 
+    // ==================== Class variable receivers ====================
+
+    fun testResolvesExactDeclaredClassVariableReceiver() {
+        assertResolved(
+            """
+                class Service
+                end
+                class Registry
+                  @@service : Service = Service.new
+
+                  def self.execute
+                    @@service.run
+                  end
+                end
+            """.trimIndent(),
+            ExactReceiverType("Service", "Service")
+        )
+    }
+
+    fun testResolvesExactAssignedClassVariableWithoutTypeAnnotation() {
+        assertResolved(
+            """
+                class Service
+                end
+                class Registry
+                  @@service = Service.new
+
+                  def execute
+                    @@service.run
+                  end
+                end
+            """.trimIndent(),
+            ExactReceiverType("Service", "Service")
+        )
+    }
+
+    fun testResolvesTypedClassVariableStorageParameter() {
+        assertResolved(
+            """
+                class Service
+                end
+                class Registry
+                  def initialize(@@service : Service)
+                  end
+
+                  def execute
+                    @@service.run
+                  end
+                end
+            """.trimIndent(),
+            ExactReceiverType("Service", "Service")
+        )
+    }
+
+    fun testConflictingOrNilableOrCompoundClassVariableWritesStayUnresolved() {
+        assertUnresolved(
+            """
+                class Service
+                end
+                class Other
+                end
+                class Registry
+                  @@service = Service.new
+                  def self.swap
+                    @@service = Other.new
+                  end
+                  def execute
+                    @@service.run
+                  end
+                end
+            """.trimIndent()
+        )
+        assertUnresolved(
+            """
+                class Service
+                end
+                class Registry
+                  @@service : Service? = nil
+                  def execute
+                    @@service.run
+                  end
+                end
+            """.trimIndent()
+        )
+        assertUnresolved(
+            """
+                class Service
+                end
+                class Registry
+                  def self.get
+                    @@service ||= Service.new
+                    @@service.run
+                  end
+                end
+            """.trimIndent()
+        )
+    }
+
+    fun testMacroControlledClassVariableStaysUnresolved() {
+        assertUnresolved(
+            """
+                class Service
+                end
+                class Registry
+                  @@service : Service = Service.new
+                  {% if flag?(:alt) %}
+                    @@service = unknown_source
+                  {% end %}
+                  def execute
+                    @@service.run
+                  end
+                end
+            """.trimIndent()
+        )
+    }
+
+    fun testNestedTypeClassVariableDoesNotLeakIntoEnclosingType() {
+        assertResolved(
+            """
+                class Service
+                end
+                class Other
+                end
+                class Outer
+                  @@service : Service = Service.new
+                  class Inner
+                    @@service : Other = Other.new
+                  end
+                  def execute
+                    @@service.run
+                  end
+                end
+            """.trimIndent(),
+            ExactReceiverType("Service", "Service")
+        )
+    }
+
+    // ==================== Inherited instance variable receivers ====================
+
+    fun testResolvesInheritedParentDeclaredInstanceVariable() {
+        assertResolved(
+            """
+                class Service
+                end
+                class Base
+                  @service : Service = Service.new
+                end
+                class Child < Base
+                  def execute
+                    @service.run
+                  end
+                end
+            """.trimIndent(),
+            ExactReceiverType("Service", "Service")
+        )
+    }
+
+    fun testResolvesIncludedModuleInstanceVariableDeclarationAndAssignment() {
+        assertResolved(
+            """
+                class Service
+                end
+                module HasService
+                  def setup
+                    @service = Service.new
+                  end
+                end
+                class Consumer
+                  include HasService
+                  def execute
+                    @service.run
+                  end
+                end
+            """.trimIndent(),
+            ExactReceiverType("Service", "Service")
+        )
+    }
+
+    fun testInheritedInstanceVariableSuppressesConflictingChildDeclarationOrWrite() {
+        assertUnresolved(
+            """
+                class Service
+                end
+                class Other
+                end
+                class Base
+                  @service : Service = Service.new
+                end
+                class Child < Base
+                  @service : Other = Other.new
+                  def execute
+                    @service.run
+                  end
+                end
+            """.trimIndent()
+        )
+        assertUnresolved(
+            """
+                class Service
+                end
+                class Other
+                end
+                class Base
+                  def init_base
+                    @service = Service.new
+                  end
+                end
+                class Child < Base
+                  def init_child
+                    @service = Other.new
+                  end
+                  def execute
+                    @service.run
+                  end
+                end
+            """.trimIndent()
+        )
+    }
+
+    fun testInheritedInstanceVariableSuppressesIncompleteHierarchyAndCrossFileReopening() {
+        assertUnresolved(
+            """
+                class Service
+                end
+                class Child < MissingParent
+                  def setup
+                    @service = Service.new
+                  end
+                  def execute
+                    @service.run
+                  end
+                end
+            """.trimIndent()
+        )
+        myFixture.addFileToProject(
+            "reopened_base.cr",
+            """
+                class Service
+                end
+                class Base
+                  @service : Service = Service.new
+                end
+            """.trimIndent()
+        )
+        assertUnresolved(
+            """
+                require "./reopened_base"
+                class Base
+                end
+                class Child < Base
+                  def execute
+                    @service.run
+                  end
+                end
+            """.trimIndent()
+        )
+    }
+
     private fun assertResolved(source: String, expected: ExactReceiverType) {
         assertEquals(expected, resolve(source))
     }

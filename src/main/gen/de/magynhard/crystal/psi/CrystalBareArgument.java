@@ -8,6 +8,9 @@ import com.intellij.psi.PsiElement;
 public interface CrystalBareArgument extends PsiElement {
 
   @NotNull
+  List<CrystalAlignofExpression> getAlignofExpressionList();
+
+  @NotNull
   List<CrystalArgumentList> getArgumentListList();
 
   @NotNull
@@ -63,6 +66,9 @@ public interface CrystalBareArgument extends PsiElement {
 
   @NotNull
   List<CrystalImplicitObjectCall> getImplicitObjectCallList();
+
+  @NotNull
+  List<CrystalInstanceAlignofExpression> getInstanceAlignofExpressionList();
 
   @NotNull
   List<CrystalInstanceSizeofExpression> getInstanceSizeofExpressionList();

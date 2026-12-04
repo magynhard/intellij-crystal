@@ -170,70 +170,9 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
 
         if (sameTypePoolRejectsArity(callExpr, methods)) return
 
-        // Check each argument against all overloads (with splat expansion).
-        // The unqualified-call lookup is name-based; the overload set may mix
-        // unrelated definitions, so unknown slots simply skip their comparison.
-        if (arguments.any { it.isSplat || it.isDoubleSplat }) {
-            checkExpandedOverloadTypes(methods, arguments, holder, callExpr)
-            return
-        }
-        for ((argIndex, argInfo) in arguments.withIndex()) {
-            val resolvedType = CrystalExpressionTypeResolver.resolveType(argInfo.expression)
-            if (resolvedType == null) {
-                continue
-            }
-
-            // Collect expected types from all overloads for this argument position
-            val expectedTypes = mutableListOf<String>()
-            var anyOverloadAccepts = false
-
-            for (method in methods) {
-                val params = method.parameterList?.parameterList ?: continue
-                val param = findMatchingParameter(params, argIndex, argInfo.name)
-
-                if (param == null) {
-                    continue
-                }
-
-                // Skip splat parameters
-                if (isSplatParameter(param)) {
-                    anyOverloadAccepts = true
-                    break
-                }
-
-                val paramTypeRef = param.typeReference
-                if (paramTypeRef == null) {
-                    // No type annotation → duck typing, always compatible
-                    anyOverloadAccepts = true
-                    break
-                }
-
-                val paramType = paramTypeRef.text
-                expectedTypes.add(paramType)
-
-                if (argumentCompatible(
-                        callExpr, resolvedType.typeName, paramType, resolvedType.isUnsuffixedNumericLiteral
-                    )) {
-                    anyOverloadAccepts = true
-                    break
-                }
-            }
-
-            if (!anyOverloadAccepts && expectedTypes.isNotEmpty()) {
-                val expectedDesc = if (expectedTypes.size == 1) {
-                    "'${expectedTypes.first()}'"
-                } else {
-                    expectedTypes.distinct().joinToString(" or ") { "'$it'" }
-                }
-                // Use the innermost meaningful element for highlighting
-                val highlightElement = findHighlightTarget(argInfo.expression)
-                holder.registerProblem(
-                    highlightElement,
-                    "Type mismatch: expected $expectedDesc, got '${resolvedType.typeName}'",
-                    ProblemHighlightType.GENERIC_ERROR
-                )
-            }
-        }
+        // Evaluate overloads as complete calls (with splat expansion) so one
+        // overload must accept arity, names, and every resolved argument type.
+        checkExpandedOverloadTypes(methods, arguments, holder, callExpr)
     }
 
     /**
@@ -525,10 +464,11 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
     }
 
     /**
-     * Type-checks arguments against overloads with full splat expansion:
-     * `*tuple` expands to positional slots from the tuple's element types,
-     * `**namedTuple` expands to named slots from its entries. Unresolvable
-     * expansions leave the whole call unchecked.
+     * Type-checks arguments against overloads as complete calls with full splat
+     * expansion: one arity-applicable overload must accept every resolved
+     * argument slot, preventing split-overload false negatives such as
+     * `Deque(Int32).new([1], 2)`. Unresolvable splat expansions leave the whole
+     * call unchecked.
      */
     private fun checkExpandedOverloadTypes(
         methods: List<CrystalMethodDefinition>,
@@ -537,36 +477,60 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
         context: PsiElement,
     ) {
         val slots = materializeEffectiveSlots(arguments) ?: return
+        if (slots.isEmpty()) return
+
+        val positionalCount = slots.count { it is EffectiveSlot.Positional }
+        val namedNames = slots.filterIsInstance<EffectiveSlot.Named>().map { it.name }.toSet()
+        val arityApplicable = methods.filter { method ->
+            evaluateOverload(
+                methodAritySignature(method.parameterList),
+                slots.size,
+                positionalCount,
+                namedNames,
+            ).isValid
+        }
+        // When no overload is arity-applicable, fall back to evaluating all
+        // candidates only if they have matching slots (preserves diagnostics on
+        // partially written calls when arity inspection is disabled or bypassed).
+        val candidates = if (arityApplicable.isNotEmpty()) arityApplicable else methods
+
+        val evaluations = candidates.map { method ->
+            slots.indices.map { index -> evaluateExpandedSlot(method, slots, index, context) }
+        }
+
+        // Complete-call acceptance: at least one candidate accepts every slot.
+        if (evaluations.any { verdicts -> verdicts.all { it.accepted } }) return
+
+        // Pick the closest candidate(s): fewest rejected slots, breaking ties by
+        // the longest matching prefix (largest first failing index).
+        val scored = evaluations.mapNotNull { verdicts ->
+            val failingIndices = verdicts.indices.filter { !verdicts[it].accepted && verdicts[it].expectedType != null }
+            if (failingIndices.isEmpty()) return@mapNotNull null
+            Triple(verdicts, failingIndices.size, failingIndices.first())
+        }
+        if (scored.isEmpty()) return
+
+        val minFailures = scored.minOf { it.second }
+        val fewestFailureCandidates = scored.filter { it.second == minFailures }
+        val bestFirstFailure = fewestFailureCandidates.maxOf { it.third }
+        val bestCandidates = fewestFailureCandidates
+            .filter { it.third == bestFirstFailure }
+            .map { it.first }
 
         for ((index, slot) in slots.withIndex()) {
-            var anyOverloadAccepts = false
-            var compared = false
-            val expectedTypes = mutableListOf<String>()
-
-            for (method in methods) {
-                val verdict = evaluateExpandedSlot(method, slots, index, context)
-                if (verdict.accepted) {
-                    anyOverloadAccepts = true
-                    break
-                }
-                if (verdict.expectedType != null) {
-                    expectedTypes.add(verdict.expectedType)
-                    compared = true
-                }
+            if (bestCandidates.any { it[index].accepted }) continue
+            val expectedTypes = bestCandidates.mapNotNull { it[index].expectedType }
+            if (expectedTypes.isEmpty()) continue
+            val expectedDesc = if (expectedTypes.size == 1) {
+                "'${expectedTypes.first()}'"
+            } else {
+                expectedTypes.distinct().joinToString(" or ") { "'$it'" }
             }
-
-            if (!anyOverloadAccepts && compared) {
-                val expectedDesc = if (expectedTypes.size == 1) {
-                    "'${expectedTypes.first()}'"
-                } else {
-                    expectedTypes.distinct().joinToString(" or ") { "'$it'" }
-                }
-                holder.registerProblem(
-                    slot.highlight,
-                    "Type mismatch: expected $expectedDesc, got '${slot.typeName}'",
-                    ProblemHighlightType.GENERIC_ERROR
-                )
-            }
+            holder.registerProblem(
+                slot.highlight,
+                "Type mismatch: expected $expectedDesc, got '${slot.typeName}'",
+                ProblemHighlightType.GENERIC_ERROR,
+            )
         }
     }
 

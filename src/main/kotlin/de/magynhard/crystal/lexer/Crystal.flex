@@ -601,6 +601,7 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   // Keywords (longest match first for keywords with ? suffix)
   "abstract"           { return CrystalTypes.ABSTRACT; }
   "alias"              { return CrystalTypes.ALIAS; }
+  "alignof"            { return CrystalTypes.ALIGNOF; }
   "annotation"         { return CrystalTypes.ANNOTATION; }
   "as?"                { return CrystalTypes.AS_QUESTION; }
   "as"                 { return CrystalTypes.AS; }
@@ -623,6 +624,7 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   "if"                 { return CrystalTypes.IF; }
   "in"                 { return CrystalTypes.IN; }
   "include"            { return CrystalTypes.INCLUDE; }
+  "instance_alignof"   { return CrystalTypes.INSTANCE_ALIGNOF; }
   "instance_sizeof"    { return CrystalTypes.INSTANCE_SIZEOF; }
   "is_a?"              { return CrystalTypes.IS_A; }
   "lib"                { return CrystalTypes.LIB; }

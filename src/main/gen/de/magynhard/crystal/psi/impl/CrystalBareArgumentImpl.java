@@ -28,6 +28,12 @@ public class CrystalBareArgumentImpl extends CrystalAccessorArgumentMixin implem
 
   @Override
   @NotNull
+  public List<CrystalAlignofExpression> getAlignofExpressionList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalAlignofExpression.class);
+  }
+
+  @Override
+  @NotNull
   public List<CrystalArgumentList> getArgumentListList() {
     return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalArgumentList.class);
   }
@@ -138,6 +144,12 @@ public class CrystalBareArgumentImpl extends CrystalAccessorArgumentMixin implem
   @NotNull
   public List<CrystalImplicitObjectCall> getImplicitObjectCallList() {
     return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalImplicitObjectCall.class);
+  }
+
+  @Override
+  @NotNull
+  public List<CrystalInstanceAlignofExpression> getInstanceAlignofExpressionList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalInstanceAlignofExpression.class);
   }
 
   @Override

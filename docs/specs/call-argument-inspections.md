@@ -242,10 +242,11 @@ Every DOT-call must resolve its receiver to one distinct, exact type identity be
 - A constant, qualified constant, or absolute constant receiver resolved by lexical namespace rules. Explicit qualified and absolute receivers retain their written identity; a simple constant must intersect type-index results with its enclosing lexical namespace prefixes, including the global prefix, to produce one distinct qualified identity.
 - The nearest preceding assignment to a local variable in the current lexical scope, provided that assignment resolves to one exact type. A later assignment is irrelevant. A nearer reassignment replaces all older receiver information at that call site; if the nearer assignment cannot resolve exactly, the call is suppressed instead of falling back to an older assignment.
 - A method or block parameter with one exact type restriction.
-- An instance variable with an exact declared type, including a typed instance-variable parameter.
-- An instance variable whose relevant assignments consistently infer the same exact type.
+- An instance variable with an exact declared type, including a typed instance-variable parameter, either on the enclosing type or deterministically inherited from its complete instance hierarchy (included modules and superclasses without unordered cross-file reopenings).
+- An instance variable whose relevant assignments across the enclosing type (and complete instance hierarchy when no explicit declaration constrains it) consistently infer the same exact type.
+- A class variable (`@@var`) whose declarations and plain `=` assignments inside the immediate enclosing type are macro-free and agree on one exact non-union, non-nilable type.
 
-Relevant instance-variable assignments are all assignments to that instance variable within the current enclosing type declaration, regardless of source order or control-flow branch. Assignments inside nested type declarations and assignments from inherited type bodies are excluded. Every relevant assignment must resolve to the same exact type; an unknown, ambiguous, union, nilable, or conflicting assignment suppresses resolution rather than selecting a type by proximity or source order. Support for inherited instance-variable declarations and assignments is deferred in `TODO.md`.
+Relevant instance-variable assignments exclude nested type declarations and macro-controlled regions. When a type has an incomplete hierarchy (unresolved superclass/include, macro-controlled edges, or cross-file reopenings) and no local explicit declaration, inherited evidence is suppressed rather than guessed. Every relevant assignment must resolve to the same exact type; an unknown, ambiguous, union, nilable, or conflicting assignment suppresses resolution rather than selecting a type by proximity or source order. Similarly, class-variable resolution suppresses compound writes, conflicting or unknown writes, union/nilable annotations, macro-controlled writes, and nested-type leakage.
 
 Transparent parentheses do not change receiver identity. A grouped receiver is transparent only when it contains one expression whose complete structure is a local/instance-variable access or a constant path composed of an optional leading `::`, one constant root, and namespace accesses. The resolver preserves the full written qualified or absolute path through nested grouping. Assignment, comma, conditional, union, nilable, or other composite expressions are not transparent and remain suppressed. Call-valued receivers resolve only through the chained-call rule below; every other call shape stays suppressed.
 
@@ -302,8 +303,7 @@ Argument diagnostics require exact resolution. The inspection emits no argument-
   type in a guard-refined branch (bare-variable truthiness, `.nil?`, conditional assignment,
   `.is_a?(Type)`, type `case`, abrupt guards).
 - Conflicting local-variable receiver information that prevents one exact nearest assignment from being resolved.
-- Conflicting instance-variable assignment types.
-- A class-variable receiver.
+- Conflicting instance-variable or class-variable declarations/assignments, or macro-controlled/incomplete-hierarchy variable evidence.
 - A record instance method until record values use exact generated-signature resolution.
 - A macro-interpolated receiver, method name, or constructor target.
 - A method whose availability is proven only by a direct `responds_to?` guard,
@@ -342,6 +342,8 @@ process # Valid
 ```
 
 When no overload accepts the supplied arguments, the inspection reports from the uniquely closest overload using the existing overload ranking. Equally close overloads that omit different required parameter names are ranked deterministically by the sorted missing-name list (then sorted unknown named args), so the diagnostic does not follow collection order.
+
+`CrystalTypeCheckInspection` evaluates candidate overloads as complete calls rather than independent per-slot checks: it filters to arity-applicable overloads (falling back to the full pool only when none match arity), accepts a call only when a single overload accepts every resolved argument slot (positional, named, splat, and double-splat), and otherwise ranks the closest failing overload(s) by fewest slot mismatches (breaking ties by deepest first failing slot) to report the rejected argument(s). This prevents split-overload false negatives such as `Deque(Int32).new([1], 2)` where different arguments match different overloads.
 
 ## Joint method+macro pool
 

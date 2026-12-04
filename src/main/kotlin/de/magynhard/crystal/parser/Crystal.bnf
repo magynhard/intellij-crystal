@@ -21,6 +21,7 @@
     // Keywords
     ABSTRACT="ABSTRACT"
     ALIAS="ALIAS"
+    ALIGNOF="ALIGNOF"
     ANNOTATION="ANNOTATION"
     AS="AS"
     AS_QUESTION="AS_QUESTION"
@@ -44,6 +45,7 @@
     IF="IF"
     IN="IN"
     INCLUDE="INCLUDE"
+    INSTANCE_ALIGNOF="INSTANCE_ALIGNOF"
     INSTANCE_SIZEOF="INSTANCE_SIZEOF"
     IS_A="IS_A"
     LIB="LIB"
@@ -879,7 +881,7 @@ private case_subject ::= multi_assignment | assignment | constant_assignment | e
 
 begin_statement ::= BEGIN statement_list rescue_clause* [else_clause] [ensure_clause] END {pin=1}
 
-select_statement ::= SELECT NEWLINE+ select_when_clause+ [else_clause] END
+select_statement ::= SELECT (NEWLINE | SEMICOLON)+ select_when_clause+ [else_clause] END {pin=2}
 
 select_when_clause ::= WHEN statement then_clause statement_list
 
@@ -1360,13 +1362,13 @@ private keyword_as_method ::= keyword_identifier
 // Crystal accepts word keywords as named argument labels (`for: time`) and as
 // names passed to declaration macros (`property next : Fiber?`). Operators are
 // valid method names but not argument labels, so keep this set separate.
-private keyword_identifier ::= ABSTRACT | ALIAS | ANNOTATION | AS | AS_QUESTION | ASM
+private keyword_identifier ::= ABSTRACT | ALIAS | ALIGNOF | ANNOTATION | AS | AS_QUESTION | ASM
                              | BEGIN | BREAK
                              | CASE | CLASS
                              | DEF | DO
                              | ELSE | ELSIF | END | ENSURE | ENUM | EXTEND
                              | FALSE | FOR | FORALL | FUN
-                             | IF | IN | INCLUDE | INSTANCE_SIZEOF | IS_A
+                             | IF | IN | INCLUDE | INSTANCE_ALIGNOF | INSTANCE_SIZEOF | IS_A
                              | LIB
                              | MACRO | MODULE
                              | NEXT | NIL | NIL_QUESTION
@@ -1410,6 +1412,8 @@ private primary_expression ::= grouped_expression
                              | typeof_expression
                              | sizeof_expression
                              | instance_sizeof_expression
+                             | alignof_expression
+                             | instance_alignof_expression
                               | pointerof_expression
                              | offsetof_expression
                                    | uninitialized_expression
@@ -1458,7 +1462,7 @@ grouped_expression ::= LPAREN NLS expression [assign_op NLS expression] (SEMICOL
 // hazard arises; AS/AS_QUESTION/NIL_QUESTION stay excluded (no audit
 // evidence) and keyword_as_method stays DOT-only.
 private call_callee ::= IDENTIFIER | CONSTANT | SELECT | IS_A | RESPONDS_TO
-private bare_call_callee ::= IDENTIFIER | CONSTANT | IS_A | RESPONDS_TO
+private bare_call_callee ::= IDENTIFIER | CONSTANT | SELECT | IS_A | RESPONDS_TO
 
 method_call_expression ::= &<<isRecordDeclaration>> IDENTIFIER (call_args | bare_argument_list) DO !PIPE class_body END
                           // A loose parenthesized first bare argument may carry
@@ -1786,6 +1790,8 @@ private bare_primary_expression ::= grouped_expression
                                   | typeof_expression
                                   | sizeof_expression
                                   | instance_sizeof_expression
+                                  | alignof_expression
+                                  | instance_alignof_expression
                                   | pointerof_expression
                                   | offsetof_expression
                                   | uninitialized_expression
@@ -2155,6 +2161,10 @@ sizeof_expression ::= SIZEOF LPAREN NLS type_reference NLS RPAREN {pin=1}
 
 instance_sizeof_expression ::= INSTANCE_SIZEOF LPAREN NLS type_reference NLS RPAREN {pin=1}
 
+alignof_expression ::= ALIGNOF LPAREN NLS type_reference NLS RPAREN {pin=1}
+
+instance_alignof_expression ::= INSTANCE_ALIGNOF LPAREN NLS type_reference NLS RPAREN {pin=1}
+
 pointerof_expression ::= POINTEROF LPAREN NLS pointerof_target NLS RPAREN {pin=1}
 
 // `pointerof` targets: the compiler parses a full assignment-level expression
@@ -2200,7 +2210,7 @@ private pointerof_receiver_access ::= &(NLS DOT (IDENTIFIER | CONSTANT | keyword
 
 private pointerof_terminal_ivar_access ::= &(NLS DOT INSTANCE_VAR) NLS dot_call_access
 
-offsetof_expression ::= OFFSETOF LPAREN NLS type_reference COMMA NLS instance_var_access NLS RPAREN {pin=1}
+offsetof_expression ::= OFFSETOF LPAREN NLS type_reference COMMA NLS (instance_var_access | INTEGER_LITERAL) NLS RPAREN {pin=1}
 
 uninitialized_expression ::= UNINITIALIZED type_reference {pin=1}
 

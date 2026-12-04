@@ -28,9 +28,9 @@ public class CrystalEcrEcrTagImpl extends ASTWrapperPsiElement implements Crysta
   }
 
   @Override
-  @NotNull
+  @Nullable
   public CrystalEcrEcrBody getEcrBody() {
-    return findNotNullChildByClass(CrystalEcrEcrBody.class);
+    return findChildByClass(CrystalEcrEcrBody.class);
   }
 
 }

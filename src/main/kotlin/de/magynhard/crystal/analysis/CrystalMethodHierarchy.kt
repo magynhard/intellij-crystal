@@ -53,6 +53,11 @@ internal sealed interface CrystalConstructorResolution {
     ) : CrystalConstructorResolution
 }
 
+internal data class CrystalInstanceAncestorDeclarations(
+    val declarations: List<CrystalNamedElement>,
+    val complete: Boolean,
+)
+
 internal class CrystalMethodHierarchy(
     private val context: PsiElement,
     private val findTypesByName: (String) -> List<CrystalNamedElement>,
@@ -70,7 +75,7 @@ internal class CrystalMethodHierarchy(
         mode: CrystalReceiverMode,
         includeModuleEdges: Boolean = true
     ): CrystalAllMethodCollection = allCollections.getOrPut(CollectionKey(receiverType, mode, includeModuleEdges)) {
-        val hierarchy = collectHierarchy(receiverType, mode, includeModuleEdges)
+        val hierarchy = collectHierarchy(receiverType, mode, includeModuleEdges, walkIncompleteEdges = true)
         val result = mutableListOf<CrystalCollectedMethod>()
         val seenSignatures = mutableSetOf<String>()
         var complete = hierarchy.complete
@@ -232,6 +237,30 @@ internal class CrystalMethodHierarchy(
         return emptyList()
     }
 
+    /**
+     * Collect ordered instance-side type declarations (self, included modules,
+     * and superclasses) for receiver evidence when the full hierarchy is
+     * complete and free of unordered cross-file reopenings.
+     */
+    fun collectInstanceAncestorDeclarations(root: CrystalTypeIdentity): CrystalInstanceAncestorDeclarations {
+        val hierarchy = collectHierarchy(root, CrystalReceiverMode.INSTANCE, includeModuleEdges = true)
+        if (!hierarchy.complete) {
+            return CrystalInstanceAncestorDeclarations(emptyList(), complete = false)
+        }
+        val declarations = mutableListOf<CrystalNamedElement>()
+        for (exposure in hierarchy.exposures) {
+            val exact = findExactTypeDeclarations(exposure.type).sortedWith(sourceOrder())
+            val distinctFiles = exact.mapNotNull {
+                it.containingFile?.virtualFile?.path ?: it.containingFile?.name
+            }.distinct()
+            if (distinctFiles.size > 1) {
+                return CrystalInstanceAncestorDeclarations(emptyList(), complete = false)
+            }
+            declarations.addAll(exact)
+        }
+        return CrystalInstanceAncestorDeclarations(declarations, complete = true)
+    }
+
     /** Instantiate a method owner's parameters through exact written hierarchy edges. */
     fun ownerTypeBindings(
         receiver: CrystalTypeIdentity,
@@ -294,6 +323,12 @@ internal class CrystalMethodHierarchy(
                 }
                 follow(superclass, declaration)
             }
+            if (declarations.none {
+                    (it is CrystalClassDefinition && it.superclassClause != null) ||
+                        (it is CrystalStructDefinition && it.superclassClause != null)
+                }) {
+                implicitPrimitiveSuperclass(type)?.let { visit(it, emptyList(), depth + 1) }
+            }
         }
         visit(receiver, arguments, 0)
         return results.distinct().singleOrNull()?.takeUnless { incomplete }
@@ -302,19 +337,20 @@ internal class CrystalMethodHierarchy(
     private fun collectHierarchy(
         root: CrystalTypeIdentity,
         mode: CrystalReceiverMode,
-        includeModuleEdges: Boolean
+        includeModuleEdges: Boolean,
+        walkIncompleteEdges: Boolean = false,
     ): HierarchyCollection {
         val result = mutableListOf<TypeExposure>()
         val visited = mutableSetOf<Pair<CrystalTypeIdentity, CrystalReceiverMode>>()
         var complete = true
 
         fun visit(type: CrystalTypeIdentity, declarationMode: CrystalReceiverMode, depth: Int) {
-            if (!complete || !visited.add(type to declarationMode)) return
+            if ((!complete && !walkIncompleteEdges) || !visited.add(type to declarationMode)) return
             result.add(TypeExposure(type, declarationMode, depth))
             val typeMetadata = metadata(type, declarationMode, includeModuleEdges)
             if (!typeMetadata.complete) {
                 complete = false
-                return
+                if (!walkIncompleteEdges) return
             }
             if (includeModuleEdges) {
                 val edges = when (declarationMode) {

@@ -1281,4 +1281,66 @@ class CrystalTypeCheckInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    // ==================== Complete-call overload evaluation ====================
+
+    fun testCompleteCallRejectsSplitOverloadMismatch() {
+        myFixture.configureByText("test.cr", """
+            def pair(a : Int32, b : String)
+            end
+
+            def pair(a : String, b : Int32)
+            end
+
+            pair(1, <error descr="Type mismatch: expected 'String', got 'Int32'">2</error>)
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testCompleteCallAcceptsSingleMatchingOverload() {
+        myFixture.configureByText("test.cr", """
+            def pair(a : Int32, b : String)
+            end
+
+            def pair(a : String, b : Int32)
+            end
+
+            pair("ok", 2)
+            pair(1, "ok")
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testCompleteCallRejectsGenericConstructorSplitOverload() {
+        myFixture.configureByText("test.cr", """
+            class Box(T)
+              def initialize(initial_capacity : Int32 = 0)
+              end
+
+              def initialize(size : Int32, value : T)
+              end
+
+              def initialize(items : Array(T))
+              end
+            end
+
+            Box(Int32).new(<error descr="Type mismatch: expected 'Int32', got 'Array(Int32)'">[1]</error>, 2)
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testCompleteCallRejectsNamedAndSplatSplitOverload() {
+        myFixture.configureByText("test.cr", """
+            def cfg(host : String, port : Int32)
+            end
+
+            def cfg(host : Int32, port : String)
+            end
+
+            cfg(host: "localhost", port: <error descr="Type mismatch: expected 'Int32', got 'String'">"8080"</error>)
+            args = {1, 2}
+            cfg(*args)
+        """.trimIndent().replace("cfg(*args)", "cfg(*<error descr=\"Type mismatch: expected 'String', got 'Int32'\">args</error>)"))
+        myFixture.checkHighlighting()
+    }
 }

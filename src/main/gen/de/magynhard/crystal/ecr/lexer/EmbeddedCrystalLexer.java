@@ -19,6 +19,7 @@ class EmbeddedCrystalLexer implements FlexLexer {
   /** lexical states */
   public static final int YYINITIAL = 0;
   public static final int IN_TAG = 2;
+  public static final int IN_COMMENT = 4;
 
   /**
    * ZZ_LEXSTATE[l] is the state in the DFA for the lexical state l
@@ -27,7 +28,7 @@ class EmbeddedCrystalLexer implements FlexLexer {
    * l is of the form l = 2*k, k a non negative integer
    */
   private static final int ZZ_LEXSTATE[] = {
-     0,  0,  1, 1
+     0,  0,  1,  1,  2, 2
   };
 
   /**
@@ -64,8 +65,8 @@ class EmbeddedCrystalLexer implements FlexLexer {
   private static final int [] ZZ_CMAP_BLOCKS = zzUnpackcmap_blocks();
 
   private static final String ZZ_CMAP_BLOCKS_PACKED_0 =
-    "\43\0\1\1\1\0\1\2\7\0\1\1\16\0\1\3"+
-    "\1\1\1\4\u01c1\0";
+    "\43\0\1\1\1\0\1\2\7\0\1\3\16\0\1\4"+
+    "\1\5\1\6\u01c1\0";
 
   private static int [] zzUnpackcmap_blocks() {
     int [] result = new int[512];
@@ -92,11 +93,11 @@ class EmbeddedCrystalLexer implements FlexLexer {
   private static final int [] ZZ_ACTION = zzUnpackAction();
 
   private static final String ZZ_ACTION_PACKED_0 =
-    "\2\0\2\1\1\2\1\0\1\3\1\0\1\4\1\3"+
-    "\1\1";
+    "\3\0\2\1\3\2\3\3\1\4\2\0\1\5\4\0"+
+    "\1\6\1\1\1\4";
 
   private static int [] zzUnpackAction() {
-    int [] result = new int[11];
+    int [] result = new int[22];
     int offset = 0;
     offset = zzUnpackAction(ZZ_ACTION_PACKED_0, offset, result);
     return result;
@@ -121,11 +122,12 @@ class EmbeddedCrystalLexer implements FlexLexer {
   private static final int [] ZZ_ROWMAP = zzUnpackRowMap();
 
   private static final String ZZ_ROWMAP_PACKED_0 =
-    "\0\0\0\5\0\12\0\17\0\24\0\31\0\36\0\43"+
-    "\0\50\0\50\0\50";
+    "\0\0\0\7\0\16\0\25\0\34\0\43\0\52\0\61"+
+    "\0\70\0\77\0\106\0\115\0\124\0\133\0\142\0\52"+
+    "\0\151\0\160\0\77\0\142\0\142\0\142";
 
   private static int [] zzUnpackRowMap() {
-    int [] result = new int[11];
+    int [] result = new int[22];
     int offset = 0;
     offset = zzUnpackRowMap(ZZ_ROWMAP_PACKED_0, offset, result);
     return result;
@@ -148,12 +150,16 @@ class EmbeddedCrystalLexer implements FlexLexer {
   private static final int [] ZZ_TRANS = zzUnpacktrans();
 
   private static final String ZZ_TRANS_PACKED_0 =
-    "\3\3\1\4\1\3\2\5\1\6\2\5\3\3\1\0"+
-    "\1\3\2\0\1\7\2\0\2\5\1\10\6\5\1\11"+
-    "\1\0\1\12\1\13\2\0\4\5\6\0";
+    "\4\4\1\5\2\4\2\6\1\7\1\10\3\6\2\11"+
+    "\1\12\1\13\3\11\4\4\1\0\2\4\2\0\1\14"+
+    "\4\0\2\6\1\15\1\16\11\6\1\17\2\6\1\20"+
+    "\4\6\2\11\1\21\1\22\11\11\1\17\2\11\1\23"+
+    "\4\11\1\0\1\24\1\25\1\26\1\0\1\26\1\0"+
+    "\6\6\1\0\2\6\1\15\4\6\7\0\6\11\1\0"+
+    "\2\11\1\21\4\11";
 
   private static int [] zzUnpacktrans() {
-    int [] result = new int[45];
+    int [] result = new int[119];
     int offset = 0;
     offset = zzUnpacktrans(ZZ_TRANS_PACKED_0, offset, result);
     return result;
@@ -191,10 +197,10 @@ class EmbeddedCrystalLexer implements FlexLexer {
   private static final int [] ZZ_ATTRIBUTE = zzUnpackAttribute();
 
   private static final String ZZ_ATTRIBUTE_PACKED_0 =
-    "\2\0\3\1\1\0\1\1\1\0\3\11";
+    "\3\0\11\1\2\0\1\11\4\0\3\11";
 
   private static int [] zzUnpackAttribute() {
-    int [] result = new int[11];
+    int [] result = new int[22];
     int offset = 0;
     offset = zzUnpackAttribute(ZZ_ATTRIBUTE_PACKED_0, offset, result);
     return result;
@@ -519,22 +525,32 @@ class EmbeddedCrystalLexer implements FlexLexer {
             { return EmbeddedCrystalTypes.ECR_OUTER;
             }
           // fall through
-          case 5: break;
+          case 7: break;
           case 2:
             { return EmbeddedCrystalTypes.ECR_RAW;
             }
           // fall through
-          case 6: break;
+          case 8: break;
           case 3:
+            { return EmbeddedCrystalTypes.ECR_COMMENT;
+            }
+          // fall through
+          case 9: break;
+          case 4:
             { yybegin(IN_TAG); return EmbeddedCrystalTypes.ECR_TAG_BEGIN;
             }
           // fall through
-          case 7: break;
-          case 4:
+          case 10: break;
+          case 5:
             { yybegin(YYINITIAL); return EmbeddedCrystalTypes.ECR_TAG_END;
             }
           // fall through
-          case 8: break;
+          case 11: break;
+          case 6:
+            { yybegin(IN_COMMENT); return EmbeddedCrystalTypes.ECR_TAG_BEGIN;
+            }
+          // fall through
+          case 12: break;
           default:
             zzScanError(ZZ_NO_MATCH);
           }

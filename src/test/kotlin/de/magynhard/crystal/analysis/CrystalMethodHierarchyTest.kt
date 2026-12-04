@@ -527,4 +527,66 @@ class CrystalMethodHierarchyTest : BasePlatformTestCase() {
         )
         assertTrue(instance.methods.none { it.name == "new" })
     }
+
+    fun testPrimitiveGenericIncludeReachesComparableThroughIncompleteParent() {
+        val file = myFixture.configureByText(
+            "test.cr",
+            """
+                module Comparable(T)
+                  def clamp(min : T, max : T) : T
+                    min
+                  end
+                end
+                struct Number
+                  include Comparable(Number)
+                  include MissingSiblingModule
+                end
+                struct Int < Number
+                end
+                struct Int32
+                  def own
+                  end
+                end
+            """.trimIndent()
+        )
+        val session = CrystalTypeSetResolver.session(file)
+        val identity = CrystalTypeIdentity("Int32", "Int32")
+
+        // Best-effort collection for completion walks resolved edges even when a sibling include is unresolved.
+        val allMethods = session.collectMethods(identity, CrystalReceiverMode.INSTANCE)
+        assertFalse(allMethods.complete)
+        assertTrue(
+            "Expected clamp from Comparable(Number), got: ${allMethods.methods.map { it.method.name }}",
+            allMethods.methods.any { it.method.name == "clamp" }
+        )
+
+        // Strict ownerTypeBindings stays null when an unresolved sibling include marks the hierarchy incomplete.
+        assertNull(session.ownerTypeBindings(identity, emptyList(), "Comparable"))
+    }
+
+    fun testOwnerTypeBindingsFollowsImplicitPrimitiveSuperclass() {
+        val file = myFixture.configureByText(
+            "test.cr",
+            """
+                module Comparable(T)
+                  def clamp(min : T, max : T) : T
+                    min
+                  end
+                end
+                struct Number
+                  include Comparable(Number)
+                end
+                struct Int < Number
+                end
+                struct Int32
+                end
+                x = 5.clamp(1, 10)
+            """.trimIndent()
+        )
+        val session = CrystalTypeSetResolver.session(file)
+        val identity = CrystalTypeIdentity("Int32", "Int32")
+
+        assertEquals(mapOf("T" to "Number"), session.ownerTypeBindings(identity, emptyList(), "Comparable"))
+        assertEquals("Number", de.magynhard.crystal.completion.CrystalTypeInference.inferType("x", file, project))
+    }
 }

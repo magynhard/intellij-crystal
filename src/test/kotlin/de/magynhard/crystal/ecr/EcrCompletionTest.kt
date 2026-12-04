@@ -71,9 +71,11 @@ class EcrCompletionTest : BasePlatformTestCase() {
     }
 
     fun testCompletesAcrossMultipleTags() {
-        myFixture.configureByText("multi.ecr", "<% x = 1 %>\n<% y = x<caret> %>")
+        myFixture.configureByText("multi.ecr", "<% x_alpha = 1; x_beta = 2 %>\n<% y = x_<caret> %>")
         val lookups = myFixture.complete(CompletionType.BASIC)
         assertNotNull("Should return completions across multiple tags", lookups)
+        val names = lookups!!.map { it.lookupString }
+        assertTrue("Should suggest locals from earlier ECR tags, got: $names", names.containsAll(listOf("x_alpha", "x_beta")))
     }
 
     fun testCompletesWithTrimModifier() {

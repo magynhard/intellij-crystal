@@ -451,4 +451,94 @@ bet = bohne 22
         configureSliceFixture("x = Slice[1]\ny = x[0]")
         assertEquals("Int32", CrystalTypeInference.inferType("y", myFixture.file, project))
     }
+
+    fun testStringIndexOverloadsDistinguishCharAndSubstring() {
+        myFixture.configureByText(
+            "test.cr",
+            """
+                s = "hello"
+                c_int = s[0]
+                c_char = s['e']
+                sub_re = s[/l+/]
+                sub_str = s["el"]
+                sub_opt = s[/l+/]?
+                sub_range = s[0..2]
+                sub_pair = s[0, 2]
+            """.trimIndent()
+        )
+        assertEquals("Char", CrystalTypeInference.inferType("c_int", myFixture.file, project))
+        assertEquals("Char", CrystalTypeInference.inferType("c_char", myFixture.file, project))
+        assertEquals("String", CrystalTypeInference.inferType("sub_re", myFixture.file, project))
+        assertEquals("String", CrystalTypeInference.inferType("sub_str", myFixture.file, project))
+        assertEquals("String | Nil", CrystalTypeInference.inferType("sub_opt", myFixture.file, project))
+        assertEquals("String", CrystalTypeInference.inferType("sub_range", myFixture.file, project))
+        assertEquals("String", CrystalTypeInference.inferType("sub_pair", myFixture.file, project))
+    }
+
+    fun testRangeAndMultiArgIndexUseAnnotatedOverloadBeforeContainerFastPaths() {
+        configureSliceFixture(
+            """
+                class SliceView
+                end
+                class CustomBuf
+                  def [](range : Range) : SliceView
+                    SliceView.new
+                  end
+                end
+                class PlainBuf
+                end
+                sl = Slice[1, 2, 3]
+                sl_range = sl[0..1]
+                sl_pair = sl[0, 2]
+                sa = StaticArray[1, 2, 3]
+                sa_range = sa[0..1]
+                cb = CustomBuf.new
+                cb_range = cb[0..1]
+                pb = PlainBuf.new
+                pb_range = pb[0..1]
+            """.trimIndent()
+        )
+        assertEquals("Slice(Int32)", CrystalTypeInference.inferType("sl_range", myFixture.file, project))
+        assertEquals("Slice(Int32)", CrystalTypeInference.inferType("sl_pair", myFixture.file, project))
+        assertEquals("Unknown", CrystalTypeInference.inferType("sa_range", myFixture.file, project))
+        assertEquals("SliceView", CrystalTypeInference.inferType("cb_range", myFixture.file, project))
+        assertEquals("Unknown", CrystalTypeInference.inferType("pb_range", myFixture.file, project))
+    }
+
+    fun testOutOfBoundsTupleLiteralIndexStaysUnknown() {
+        myFixture.configureByText(
+            "test.cr",
+            """
+                t = {1, "hi"}
+                ok = t[1]
+                oob = t[5]
+                neg_oob = t[-3]
+            """.trimIndent()
+        )
+        assertEquals("String", CrystalTypeInference.inferType("ok", myFixture.file, project))
+        assertEquals("Unknown", CrystalTypeInference.inferType("oob", myFixture.file, project))
+        assertEquals("Unknown", CrystalTypeInference.inferType("neg_oob", myFixture.file, project))
+    }
+
+    fun testCompoundIndexedAssignmentInference() {
+        myFixture.configureByText(
+            "test.cr",
+            """
+                arr = [1, 2]
+                inc = (arr[0] += 3)
+                inc_direct = arr[0] += 3
+                h = {"a" => 1}
+                or_val = (h["b"] ||= 2)
+                and_val = (h["a"] &&= 3)
+                rescued = (arr[0] += 1 rescue "err")
+                guarded = (arr[0] += 1 if true)
+            """.trimIndent()
+        )
+        assertEquals("Int32", CrystalTypeInference.inferType("inc", myFixture.file, project))
+        assertEquals("Int32", CrystalTypeInference.inferType("inc_direct", myFixture.file, project))
+        assertEquals("Int32", CrystalTypeInference.inferType("or_val", myFixture.file, project))
+        assertEquals("Int32 | Nil", CrystalTypeInference.inferType("and_val", myFixture.file, project))
+        assertEquals("Int32 | String", CrystalTypeInference.inferType("rescued", myFixture.file, project))
+        assertEquals("Int32 | Nil", CrystalTypeInference.inferType("guarded", myFixture.file, project))
+    }
 }

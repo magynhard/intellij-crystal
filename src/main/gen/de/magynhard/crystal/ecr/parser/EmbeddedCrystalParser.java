@@ -36,27 +36,40 @@ public class EmbeddedCrystalParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // ECR_RAW
+  // ECR_RAW+
   public static boolean ecrBody(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "ecrBody")) return false;
     if (!nextTokenIs(builder_, ECR_RAW)) return false;
     boolean result_;
     Marker marker_ = enter_section_(builder_);
     result_ = consumeToken(builder_, ECR_RAW);
+    while (result_) {
+      int pos_ = current_position_(builder_);
+      if (!consumeToken(builder_, ECR_RAW)) break;
+      if (!empty_element_parsed_guard_(builder_, "ecrBody", pos_)) break;
+    }
     exit_section_(builder_, marker_, ECR_BODY, result_);
     return result_;
   }
 
   /* ********************************************************** */
   // ecrPart*
-  static boolean ecrFile(PsiBuilder builder_, int level_) {
-    if (!recursion_guard_(builder_, level_, "ecrFile")) return false;
+  public static boolean ecrDocument(PsiBuilder builder_, int level_) {
+    if (!recursion_guard_(builder_, level_, "ecrDocument")) return false;
+    Marker marker_ = enter_section_(builder_, level_, _NONE_, ECR_DOCUMENT, "<ecr document>");
     while (true) {
       int pos_ = current_position_(builder_);
       if (!ecrPart(builder_, level_ + 1)) break;
-      if (!empty_element_parsed_guard_(builder_, "ecrFile", pos_)) break;
+      if (!empty_element_parsed_guard_(builder_, "ecrDocument", pos_)) break;
     }
+    exit_section_(builder_, level_, marker_, true, false, null);
     return true;
+  }
+
+  /* ********************************************************** */
+  // ecrDocument
+  static boolean ecrFile(PsiBuilder builder_, int level_) {
+    return ecrDocument(builder_, level_ + 1);
   }
 
   /* ********************************************************** */
@@ -73,16 +86,49 @@ public class EmbeddedCrystalParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // ECR_TAG_BEGIN ecrBody ECR_TAG_END
+  // ECR_TAG_BEGIN [ecrBody | ECR_COMMENT+] ECR_TAG_END
   public static boolean ecrTag(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "ecrTag")) return false;
     if (!nextTokenIs(builder_, ECR_TAG_BEGIN)) return false;
     boolean result_;
     Marker marker_ = enter_section_(builder_);
     result_ = consumeToken(builder_, ECR_TAG_BEGIN);
-    result_ = result_ && ecrBody(builder_, level_ + 1);
+    result_ = result_ && ecrTag_1(builder_, level_ + 1);
     result_ = result_ && consumeToken(builder_, ECR_TAG_END);
     exit_section_(builder_, marker_, ECR_TAG, result_);
+    return result_;
+  }
+
+  // [ecrBody | ECR_COMMENT+]
+  private static boolean ecrTag_1(PsiBuilder builder_, int level_) {
+    if (!recursion_guard_(builder_, level_, "ecrTag_1")) return false;
+    ecrTag_1_0(builder_, level_ + 1);
+    return true;
+  }
+
+  // ecrBody | ECR_COMMENT+
+  private static boolean ecrTag_1_0(PsiBuilder builder_, int level_) {
+    if (!recursion_guard_(builder_, level_, "ecrTag_1_0")) return false;
+    boolean result_;
+    Marker marker_ = enter_section_(builder_);
+    result_ = ecrBody(builder_, level_ + 1);
+    if (!result_) result_ = ecrTag_1_0_1(builder_, level_ + 1);
+    exit_section_(builder_, marker_, null, result_);
+    return result_;
+  }
+
+  // ECR_COMMENT+
+  private static boolean ecrTag_1_0_1(PsiBuilder builder_, int level_) {
+    if (!recursion_guard_(builder_, level_, "ecrTag_1_0_1")) return false;
+    boolean result_;
+    Marker marker_ = enter_section_(builder_);
+    result_ = consumeToken(builder_, ECR_COMMENT);
+    while (result_) {
+      int pos_ = current_position_(builder_);
+      if (!consumeToken(builder_, ECR_COMMENT)) break;
+      if (!empty_element_parsed_guard_(builder_, "ecrTag_1_0_1", pos_)) break;
+    }
+    exit_section_(builder_, marker_, null, result_);
     return result_;
   }
 

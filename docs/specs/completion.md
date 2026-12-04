@@ -507,9 +507,12 @@ methods whose name itself is interpolated are omitted, while unrelated certain m
 inspections and call-result inference remains incomplete when that requested name is uncertain.
 
 The neutral hierarchy also supplies Crystal's compiler-implicit numeric parent edges, so an indexed
-`Int32` declaration without an explicit superclass receives indexed `Int` methods. Consequently,
-`3.` can offer `Int#times` in a realistic stdlib layout; unsigned and floating primitive families
-likewise inherit from indexed `UInt` and `Float` declarations.
+`Int32` declaration without an explicit superclass receives indexed `Int` methods. Best-effort
+all-method collection continues walking resolved `include` and superclass edges (such as
+`Int32` → `Int` → `Number` → `Comparable(Number)`) even when a sibling edge is incomplete, while
+strict named lookup and inspections retain their completeness gate. Consequently, `5.` and `5.5.`
+offer `Int#times`, `Float#round`, and `Comparable#clamp` in a realistic stdlib layout; unsigned and
+floating primitive families likewise inherit from indexed `Int` and `Float` declarations.
 
 DOT candidates come from StubIndex but are filtered to one effective source snapshot before exact
 identity, hierarchy, overload, union, and macro rules run. For a physical `.cr` file this snapshot is

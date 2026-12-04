@@ -102,6 +102,16 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
     fun resolveVariableWithProvenance(name: String, position: PsiElement): CrystalVariableResolution =
         resolveVariableValue(name, position).toPublic()
 
+    internal fun ownerTypeBindings(
+        receiver: CrystalTypeIdentity,
+        arguments: List<String>,
+        owner: String,
+    ): Map<String, String>? = hierarchy.ownerTypeBindings(receiver, arguments, owner)
+
+    internal fun collectInstanceAncestorDeclarations(
+        receiver: CrystalTypeIdentity,
+    ): CrystalInstanceAncestorDeclarations = hierarchy.collectInstanceAncestorDeclarations(receiver)
+
     /** A responds_to? guard proves availability, not a concrete implementation. */
     fun isMethodGuaranteed(receiver: PsiElement, methodName: String): Boolean {
         val local = CrystalReceiverExpression.normalize(receiver) as? CrystalVariableReference ?: return false
@@ -215,6 +225,12 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                     val bindings = hierarchy.ownerTypeBindings(identity.toShared(), generic.second, owner)
                         ?: return CrystalTypeResolution.Unknown
                     parseTypeSet(CrystalTypeText.substituteParameters(declared, bindings))
+                } else if (!isStatic && declared != null && owner != null && owner != identity.qualifiedName) {
+                    if (method.node.findChildByType(CrystalTypes.FORALL) != null) return CrystalTypeResolution.Unknown
+                    val bindings = hierarchy.ownerTypeBindings(identity.toShared(), emptyList(), owner)
+                    if (!bindings.isNullOrEmpty()) {
+                        parseTypeSet(CrystalTypeText.substituteParameters(declared, bindings))
+                    } else resolveMethodReturn(method)
                 } else resolveMethodReturn(method)
             }
             if (returns.distinct().size != 1) return CrystalTypeResolution.Unknown
@@ -616,9 +632,10 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         if (element is CrystalExpressionStatement) {
             return element.expressionList.firstOrNull()?.let(::resolve) ?: knownType("Nil")
         }
-        if (element is CrystalAssignment) return resolve(element.assignment ?: element.expression
+        if (element is CrystalAssignment) return resolve(assignmentRhs(element)
             ?: return CrystalTypeResolution.Unknown)
         if (element is CrystalIndexedAssignment) return resolveIndexedAssignmentValue(element)
+        if (element is CrystalNestedIndexedAssignment) return resolveNestedIndexedAssignmentValue(element)
         if (element is CrystalMultiAssignment) return resolveMultiAssignmentValue(element)
         if (element is CrystalReturnStatement) return resolveAbruptValues(element.valueElements())
 
@@ -640,7 +657,9 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             is CrystalOperatorSymbol -> knownType("Symbol")
             is CrystalRegexExpression -> knownType("Regex")
             is CrystalSymbolStringExpression -> knownType("Symbol")
-            is CrystalSizeofExpression, is CrystalInstanceSizeofExpression, is CrystalOffsetofExpression -> knownType("Int32")
+            is CrystalSizeofExpression, is CrystalInstanceSizeofExpression,
+            is CrystalAlignofExpression, is CrystalInstanceAlignofExpression,
+            is CrystalOffsetofExpression -> knownType("Int32")
             is CrystalArrayLiteral -> resolveArray(element)
             is CrystalHashLiteral -> resolveHash(element)
             is CrystalTupleLiteral -> resolveTuple(element)
@@ -655,13 +674,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             is CrystalInstanceVarAccess, is CrystalClassVarAccess -> resolveVariableValue(element.text, element).result
             is CrystalMethodCallExpression -> resolveUnqualifiedCall(methodName(element), element)
             is CrystalBareMethodCallExpression -> resolveUnqualifiedCall(methodName(element), element)
-            is CrystalGroupedExpression -> {
-                if (element.expressionList.size != 1 || element.node.findChildByType(CrystalTypes.ASSIGN) != null) {
-                    CrystalTypeResolution.Unknown
-                } else {
-                    resolve(element.expressionList.single())
-                }
-            }
+            is CrystalGroupedExpression -> resolveGroupedExpression(element)
             is CrystalExpression -> resolveExpression(element)
             else -> CrystalTypeResolution.Unknown
         }
@@ -679,16 +692,123 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         else -> knownType("Nil")
     }
 
-    private fun resolveIndexedAssignmentValue(assignment: CrystalIndexedAssignment): CrystalTypeResolution {
-        val evaluation = assignment.evaluationComponents()
-        if (evaluation.compound) return CrystalTypeResolution.Unknown
-        val value = evaluation.rhs?.let(::resolve) ?: return CrystalTypeResolution.Unknown
-        val postfix = assignment.postfixModifier ?: return value
+    private fun resolveGroupedExpression(element: CrystalGroupedExpression): CrystalTypeResolution {
+        if (element.node.findChildByType(CrystalTypes.SEMICOLON) != null) return CrystalTypeResolution.Unknown
+        val expressions = element.expressionList
+        if (expressions.size == 1 && element.node.findChildByType(CrystalTypes.ASSIGN) == null) {
+            return applyPostfixModifier(resolve(expressions.single()), element.postfixModifier)
+        }
+        if (expressions.size == 2) {
+            val assignOp = element.node.getChildren(null).singleOrNull { it.elementType in COMPOUND_ASSIGN_OPERATOR_TYPES }
+                ?: return CrystalTypeResolution.Unknown
+            val lhsType = resolve(expressions[0]) as? CrystalTypeResolution.Known
+                ?: return CrystalTypeResolution.Unknown
+            val compound = resolveCompoundOperatorValue(lhsType, expressions[1], assignOp.elementType)
+            return applyPostfixModifier(compound, element.postfixModifier)
+        }
+        return CrystalTypeResolution.Unknown
+    }
+
+    private fun applyPostfixModifier(
+        value: CrystalTypeResolution,
+        postfix: CrystalPostfixModifier?,
+    ): CrystalTypeResolution {
+        if (value !is CrystalTypeResolution.Known) return CrystalTypeResolution.Unknown
+        if (postfix == null) return value
         return if (postfix.node.findChildByType(CrystalTypes.RESCUE) != null) {
             mergeKnown(listOf(value, resolve(postfix.conditionElement())))
         } else {
             mergeKnown(listOf(value, knownType("Nil")))
         }
+    }
+
+    private fun resolveIndexedAssignmentValue(assignment: CrystalIndexedAssignment): CrystalTypeResolution {
+        val evaluation = assignment.evaluationComponents()
+        val value = if (evaluation.compound) {
+            resolveCompoundIndexedNodeValue(assignment, evaluation.rhs)
+        } else {
+            evaluation.rhs?.let(::resolve) ?: CrystalTypeResolution.Unknown
+        }
+        return applyPostfixModifier(value, assignment.postfixModifier)
+    }
+
+    private fun resolveNestedIndexedAssignmentValue(assignment: CrystalNestedIndexedAssignment): CrystalTypeResolution {
+        val rhs: PsiElement? = assignment.indexedAssignment ?: assignment.nestedAssignment ?: assignment.expression
+        val isPlainAssign = assignment.node.findChildByType(CrystalTypes.ASSIGN) != null
+        return if (isPlainAssign) {
+            rhs?.let(::resolve) ?: CrystalTypeResolution.Unknown
+        } else {
+            resolveCompoundIndexedNodeValue(assignment, rhs)
+        }
+    }
+
+    private fun resolveCompoundIndexedNodeValue(
+        assignment: PsiElement,
+        rhs: PsiElement?,
+    ): CrystalTypeResolution {
+        if (rhs == null) return CrystalTypeResolution.Unknown
+        val children = significantChildren(assignment)
+        val assignOpIndex = children.indexOfFirst { it.node.elementType in COMPOUND_ASSIGN_OPERATOR_TYPES }
+        if (assignOpIndex <= 0) return CrystalTypeResolution.Unknown
+        val targetChildren = children.take(assignOpIndex)
+        val elementType = indexedReadResolution(targetChildren) as? CrystalTypeResolution.Known
+            ?: return CrystalTypeResolution.Unknown
+        return resolveCompoundOperatorValue(elementType, rhs, children[assignOpIndex].node.elementType)
+    }
+
+    private fun resolveCompoundOperatorValue(
+        elementType: CrystalTypeResolution.Known,
+        rhs: PsiElement,
+        operatorType: IElementType,
+    ): CrystalTypeResolution {
+        val rhsType = resolve(rhs) as? CrystalTypeResolution.Known ?: return CrystalTypeResolution.Unknown
+        if (operatorType == CrystalTypes.OR_OR_ASSIGN) {
+            // `target[i] ||= rhs` expands to `target[i]? || (target[i] = rhs)`.
+            val nonNilElement = elementType.types.filterNot { it.name == "Nil" }
+            if (nonNilElement.isEmpty()) return rhsType
+            return mergeKnown(listOf(CrystalTypeResolution.Known(nonNilElement), rhsType))
+        }
+        if (operatorType == CrystalTypes.AND_AND_ASSIGN) {
+            // `target[i] &&= rhs` uses `target[i]?`, so missing/falsy yields `Nil`
+            // (or `Bool` when the element can be `Bool`). Keep `Nil` last to match
+            // Crystal's canonical `T | Nil` union order.
+            val parts = mutableListOf<CrystalTypeResolution>(rhsType)
+            if (elementType.types.any { it.name == "Bool" }) {
+                parts.add(knownType("Bool"))
+            }
+            parts.add(knownType("Nil"))
+            return mergeKnown(parts)
+        }
+        val opMethod = compoundAssignOperatorMethodName(operatorType) ?: return CrystalTypeResolution.Unknown
+        val dispatched = dispatchBinaryOperator(elementType, rhsType, opMethod)
+        if (dispatched is CrystalTypeResolution.Known) return dispatched
+        if (opMethod == "+" &&
+            elementType.types.singleOrNull()?.name == "String" &&
+            rhsType.types.singleOrNull()?.name == "String"
+        ) {
+            return knownType("String")
+        }
+        return CrystalTypeResolution.Unknown
+    }
+
+    private fun compoundAssignOperatorMethodName(operatorType: IElementType): String? = when (operatorType) {
+        CrystalTypes.PLUS_ASSIGN -> "+"
+        CrystalTypes.MINUS_ASSIGN -> "-"
+        CrystalTypes.STAR_ASSIGN -> "*"
+        CrystalTypes.SLASH_ASSIGN -> "/"
+        CrystalTypes.DOUBLE_SLASH_ASSIGN -> "//"
+        CrystalTypes.PERCENT_ASSIGN -> "%"
+        CrystalTypes.DOUBLE_STAR_ASSIGN -> "**"
+        CrystalTypes.WRAP_PLUS_ASSIGN -> "&+"
+        CrystalTypes.WRAP_MINUS_ASSIGN -> "&-"
+        CrystalTypes.WRAP_STAR_ASSIGN -> "&*"
+        CrystalTypes.WRAP_DOUBLE_STAR_ASSIGN -> "&**"
+        CrystalTypes.LSHIFT_ASSIGN -> "<<"
+        CrystalTypes.RSHIFT_ASSIGN -> ">>"
+        CrystalTypes.AMPERSAND_ASSIGN -> "&"
+        CrystalTypes.PIPE_ASSIGN -> "|"
+        CrystalTypes.CARET_ASSIGN -> "^"
+        else -> null
     }
 
     /**
@@ -829,7 +949,11 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         if (elements.any { it is CrystalDotCallAccess }) {
             return resolvePostfix(elements, elements.first())
         }
-        return elements.singleOrNull()?.let(::resolve)
+        val single = elements.singleOrNull() ?: return null
+        if (single.node.elementType == CrystalTypes.IDENTIFIER) {
+            return resolveVariableValue(single.text, single).result
+        }
+        return resolve(single)
     }
 
     private fun indexedElementResolution(
@@ -843,13 +967,41 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             indexExpression.node.findChildByType(CrystalTypes.DOTDOT) != null ||
                 indexExpression.node.findChildByType(CrystalTypes.DOTDOTDOT) != null
             )
-        // Range and multi-argument indexing return a collection again
-        // (`arr[1..2]`, `str[1, 2]`, `t[1..2]`), so the container type stands.
-        // This also keeps chains honest: `matrix[i][1..2]` stays the row type.
-        if (argumentList.size != 1 || isRange) return known
+        if (argumentList.size != 1 || isRange) {
+            // Dispatch range and multi-argument `[]` reads through exact
+            // annotated overload returns before falling back to compiler-proven
+            // container fast paths (`Array`, `Slice`, `String`). Unknown or
+            // unsupported containers (such as `StaticArray[0..1]`) stay Unknown.
+            resolveCall(known.types.map { it.name }, "[]", false, arguments)
+                .let { it as? CrystalTypeResolution.Known }
+                ?.takeIf { it.types.isNotEmpty() }
+                ?.let { return it }
+            val sliceResults = known.types.mapNotNull { resolved ->
+                nonElementIndexedType(resolved.name)
+            }
+            if (sliceResults.size == known.types.size && sliceResults.isNotEmpty()) {
+                return mergeKnown(sliceResults)
+            }
+            return CrystalTypeResolution.Unknown
+        }
         val literalIndex = indexExpression?.text?.trim()?.toIntOrNull()
+        val indexTypeNames = indexExpression?.let { expr ->
+            (resolve(expr) as? CrystalTypeResolution.Known)?.types?.map { it.name }?.toSet()
+        }.orEmpty()
+        var outOfBoundsTuple = false
         val elements = known.types.mapNotNull { resolved ->
-            indexedElementType(resolved.name, literalIndex)
+            val (base, args) = CrystalTypeText.genericBaseAndArguments(resolved.name) ?: return@mapNotNull null
+            if (base == "Tuple" && literalIndex != null && args.isNotEmpty()) {
+                val resolvedIdx = if (literalIndex < 0) args.size + literalIndex else literalIndex
+                if (resolvedIdx !in args.indices) {
+                    outOfBoundsTuple = true
+                    return@mapNotNull null
+                }
+            }
+            indexedElementType(resolved.name, literalIndex, indexTypeNames)
+        }
+        if (outOfBoundsTuple && elements.isEmpty()) {
+            return CrystalTypeResolution.Unknown
         }
         if (elements.isEmpty()) {
             // Custom collections (`def [](...)`) and collection families the
@@ -864,12 +1016,32 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         return mergeKnown(elements)
     }
 
-    private fun indexedElementType(typeName: String, literalIndex: Int?): CrystalTypeResolution? {
+    private fun nonElementIndexedType(typeName: String): CrystalTypeResolution? {
+        val (base, _) = CrystalTypeText.genericBaseAndArguments(typeName) ?: return null
+        return when (base) {
+            "Array", "Slice", "String" -> knownType(typeName)
+            else -> null
+        }
+    }
+
+    private fun indexedElementType(
+        typeName: String,
+        literalIndex: Int?,
+        indexTypeNames: Set<String> = emptySet(),
+    ): CrystalTypeResolution? {
         val (base, arguments) = CrystalTypeText.genericBaseAndArguments(typeName) ?: return null
         return when (base) {
             "Array", "Slice", "StaticArray" -> arguments.firstOrNull()?.let(::parseTypeSet)
             "Hash" -> arguments.getOrNull(1)?.let(::parseTypeSet)
-            "String" -> knownType("Char")
+            "String" -> {
+                val hasSubstringIndex = indexTypeNames.any { it == "Regex" || it == "String" }
+                val hasCharIndex = indexTypeNames.any { it != "Regex" && it != "String" }
+                when {
+                    hasSubstringIndex && hasCharIndex -> mergeKnown(listOf(knownType("Char"), knownType("String")))
+                    hasSubstringIndex -> knownType("String")
+                    else -> knownType("Char")
+                }
+            }
             "Tuple" -> {
                 if (arguments.isEmpty()) return null
                 if (literalIndex == null) {
@@ -1336,7 +1508,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             // The write target can show its assigned value. Reads on the RHS
             // still see the preceding binding, including any guard guarantees.
             return VariableState.Bound(
-                resolve(containingAssignment.assignment ?: containingAssignment.expression
+                resolve(assignmentRhs(containingAssignment)
                     ?: return VariableState.Unknown),
                 CrystalVariableProvenance.ASSIGNMENT
             )
@@ -1699,7 +1871,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             condition as? CrystalAssignment,
         ).firstOrNull { assignmentName(it) == name }
         if (assignment != null) {
-            val rhs = assignment.assignment ?: assignment.expression ?: return null
+            val rhs = assignmentRhs(assignment) ?: return null
             val bound = VariableState.Bound(
                 resolve(rhs),
                 CrystalVariableProvenance.ASSIGNMENT,
@@ -2201,7 +2373,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                 var currentAssignment: CrystalAssignment? = assignment
                 while (currentAssignment != null) {
                     if (assignmentName(currentAssignment) == name) {
-                        val rhs = currentAssignment.assignment ?: currentAssignment.expression
+                        val rhs = assignmentRhs(currentAssignment)
                             ?: return VariableFlow.falling(VariableState.Unknown)
                         val rhsFlow = flowElement(rhs, name, base)
                         val assigned = VariableState.Bound(resolve(rhs), CrystalVariableProvenance.ASSIGNMENT,
@@ -2214,7 +2386,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                     currentAssignment = currentAssignment.assignment
                 }
                 return flowElement(
-                    assignment.assignment ?: assignment.expression ?: return VariableFlow.falling(base),
+                    assignmentRhs(assignment) ?: return VariableFlow.falling(base),
                     name,
                     base,
                 )
@@ -3538,6 +3710,9 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         }
     }
 
+    private fun assignmentRhs(assignment: CrystalAssignment): PsiElement? =
+        assignment.assignment ?: assignment.nestedIndexedAssignment ?: assignment.expression
+
     private fun methodName(element: PsiElement): String? = element.node.getChildren(null).firstOrNull {
         it.elementType == CrystalTypes.IDENTIFIER || it.elementType == CrystalTypes.CONSTANT
     }?.text
@@ -3673,4 +3848,14 @@ private val PRIMITIVE_NUMBER_FAMILY_NAMES = setOf(
     "Int8", "Int16", "Int32", "Int64", "Int128",
     "UInt8", "UInt16", "UInt32", "UInt64", "UInt128",
     "Float32", "Float64", "Float", "Int", "Number"
+)
+
+private val COMPOUND_ASSIGN_OPERATOR_TYPES = setOf(
+    CrystalTypes.PLUS_ASSIGN, CrystalTypes.MINUS_ASSIGN, CrystalTypes.STAR_ASSIGN,
+    CrystalTypes.SLASH_ASSIGN, CrystalTypes.DOUBLE_SLASH_ASSIGN, CrystalTypes.PERCENT_ASSIGN,
+    CrystalTypes.DOUBLE_STAR_ASSIGN, CrystalTypes.WRAP_PLUS_ASSIGN, CrystalTypes.WRAP_MINUS_ASSIGN,
+    CrystalTypes.WRAP_STAR_ASSIGN, CrystalTypes.WRAP_DOUBLE_STAR_ASSIGN,
+    CrystalTypes.LSHIFT_ASSIGN, CrystalTypes.RSHIFT_ASSIGN,
+    CrystalTypes.AMPERSAND_ASSIGN, CrystalTypes.PIPE_ASSIGN, CrystalTypes.CARET_ASSIGN,
+    CrystalTypes.OR_OR_ASSIGN, CrystalTypes.AND_AND_ASSIGN,
 )

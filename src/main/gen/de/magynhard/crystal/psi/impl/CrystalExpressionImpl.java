@@ -29,6 +29,12 @@ public class CrystalExpressionImpl extends ASTWrapperPsiElement implements Cryst
 
   @Override
   @NotNull
+  public List<CrystalAlignofExpression> getAlignofExpressionList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalAlignofExpression.class);
+  }
+
+  @Override
+  @NotNull
   public List<CrystalArgumentList> getArgumentListList() {
     return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalArgumentList.class);
   }
@@ -139,6 +145,12 @@ public class CrystalExpressionImpl extends ASTWrapperPsiElement implements Cryst
   @NotNull
   public List<CrystalImplicitObjectCall> getImplicitObjectCallList() {
     return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalImplicitObjectCall.class);
+  }
+
+  @Override
+  @NotNull
+  public List<CrystalInstanceAlignofExpression> getInstanceAlignofExpressionList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalInstanceAlignofExpression.class);
   }
 
   @Override

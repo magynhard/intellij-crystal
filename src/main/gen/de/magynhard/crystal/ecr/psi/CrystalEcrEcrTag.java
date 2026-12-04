@@ -7,7 +7,7 @@ import com.intellij.psi.PsiElement;
 
 public interface CrystalEcrEcrTag extends PsiElement {
 
-  @NotNull
+  @Nullable
   CrystalEcrEcrBody getEcrBody();
 
 }

@@ -4,21 +4,23 @@ import com.intellij.lang.injection.MultiHostInjector
 import com.intellij.lang.injection.MultiHostRegistrar
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiLanguageInjectionHost
+import com.intellij.psi.util.PsiTreeUtil
 import de.magynhard.crystal.CrystalLanguage
 import de.magynhard.crystal.ecr.psi.CrystalEcrEcrBody
+import de.magynhard.crystal.ecr.psi.CrystalEcrEcrDocument
 
 /**
- * Injects [CrystalLanguage] into the body of ECR `<% %>` tags.
+ * Injects [CrystalLanguage] across all executable `<% %>` / `<%= %>` / `<%- %>`
+ * tags of an [EmbeddedCrystalFile] as a single coherent virtual Crystal file.
  *
- * Each `ecrBody` PSI element (the Crystal code between `<%` and `%>`) is a
- * [PsiLanguageInjectionHost][de.magynhard.crystal.ecr.psi.impl.EcrBodyInjectionHost].
- * This injector registers the full text range of the body as an injection site
- * for `CrystalLanguage`, causing IntelliJ to parse the body content as Crystal
- * and provide full code intelligence: syntax highlighting, code completion,
- * go-to-definition, parameter info, hover, inspections, etc.
- *
- * The trailing `-` from `-%>` closing tag modifiers is stripped from the
- * injected content, since it is part of the tag syntax, not Crystal code.
+ * Anchoring the injector on the file-root composite [CrystalEcrEcrDocument]
+ * (a non-PsiFile ancestor of every [CrystalEcrEcrBody]) lets IntelliJ invoke
+ * the multi-host injection once per template regardless of which tag is
+ * queried, keeping control-flow blocks (`if ... else ... end`,
+ * `each do |x| ... end`, `content_for "meta" do ... end`) and local variable
+ * bindings coherent across interleaved HTML markup. Comment tags (`<%# ... %>`)
+ * are lexed as `ECR_COMMENT` and produce no `CrystalEcrEcrBody` host.
  *
  * Registered in `plugin.xml` via `<multiHostInjector>`.
  */
@@ -26,23 +28,27 @@ class CrystalEcrInjector : MultiHostInjector {
 
     override fun getLanguagesToInject(
         registrar: MultiHostRegistrar,
-        context: PsiElement
+        context: PsiElement,
     ) {
-        if (context !is CrystalEcrEcrBody) return
-        val host = context as? com.intellij.psi.PsiLanguageInjectionHost ?: return
-        val text = context.text
-        if (text.isBlank()) return
+        val document = context as? CrystalEcrEcrDocument ?: return
 
-        // Strip trailing '-' from ECR_RAW content — it's part of the '-%>' closing tag modifier,
-        // not Crystal code. The lexer captures it because '([^%]|"%"[^>])+' includes '-' as [^%].
-        val trimmedText = text.trimEnd('-')
-        val textRange = TextRange(0, trimmedText.length)
-        registrar
-            .startInjecting(CrystalLanguage)
-            .addPlace(null, null, host, textRange)
-            .doneInjecting()
+        val hosts = PsiTreeUtil.findChildrenOfType(document, CrystalEcrEcrBody::class.java)
+            .mapNotNull { body ->
+                val host = body as? PsiLanguageInjectionHost ?: return@mapNotNull null
+                val text = body.text
+                if (text.isBlank()) return@mapNotNull null
+                host to TextRange(0, text.length)
+            }
+
+        if (hosts.isEmpty()) return
+
+        registrar.startInjecting(CrystalLanguage)
+        for ((host, range) in hosts) {
+            registrar.addPlace("\n", "\n", host, range)
+        }
+        registrar.doneInjecting()
     }
 
     override fun elementsToInjectIn(): List<Class<out PsiElement>> =
-        listOf(CrystalEcrEcrBody::class.java)
+        listOf(CrystalEcrEcrDocument::class.java)
 }

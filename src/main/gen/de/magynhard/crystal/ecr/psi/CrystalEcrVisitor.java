@@ -11,6 +11,10 @@ public class CrystalEcrVisitor extends PsiElementVisitor {
     visitPsiElement(o);
   }
 
+  public void visitEcrDocument(@NotNull CrystalEcrEcrDocument o) {
+    visitPsiElement(o);
+  }
+
   public void visitEcrPart(@NotNull CrystalEcrEcrPart o) {
     visitPsiElement(o);
   }
