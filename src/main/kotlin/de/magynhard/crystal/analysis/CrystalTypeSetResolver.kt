@@ -1651,8 +1651,66 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             is CrystalIfStatement -> ifBranchIncoming(conditional, next, name, incoming)
             is CrystalUnlessStatement -> unlessBranchIncoming(conditional, next, name, incoming)
             is CrystalCaseStatement -> caseBranchIncoming(conditional, next, name, incoming)
-            else -> logicalOperandIncoming(container, next, name, incoming)
+            else -> postfixBranchIncoming(container, next, name, incoming)
+                ?: logicalOperandIncoming(container, next, name, incoming)
         }
+    }
+
+    /**
+     * Refined entry state when descending into the body guarded by a postfix
+     * `if`/`unless` modifier (`type.accept(self) if type.responds_to? :accept`,
+     * `x.upcase unless x.nil?`). The modifier executes before the guarded body,
+     * with chained modifiers evaluated outermost-first; `rescue` runs after the
+     * body and stops guard chaining.
+     */
+    private fun postfixBranchIncoming(
+        container: PsiElement,
+        next: PsiElement,
+        name: String,
+        incoming: VariableState,
+    ): VariableState? {
+        val postfix = directPostfixModifier(container) ?: return null
+        if (next === postfix) return null
+        val modifiers = mutableListOf<CrystalPostfixModifier>()
+        var current: CrystalPostfixModifier? = postfix
+        while (current != null) {
+            val kw = current.node.firstChildNode?.elementType
+            if (kw != CrystalTypes.IF && kw != CrystalTypes.UNLESS) break
+            modifiers.add(current)
+            current = current.postfixModifier
+        }
+        if (modifiers.isEmpty()) return null
+        var state = incoming
+        for (modifier in modifiers.asReversed()) {
+            val cond = modifier.conditionElement()
+            val holds = modifier.node.firstChildNode?.elementType == CrystalTypes.IF
+            val condFlow = flowElement(cond, name, state)
+            val flowed = if (condFlow.fallsThrough) condFlow.state else VariableState.Unknown
+            state = narrowedBranchState(cond, name, flowed, holds) ?: flowed
+        }
+        for (child in container.children) {
+            if (child === next) break
+            if (child === postfix) continue
+            val flow = flowElement(child, name, state)
+            if (!flow.fallsThrough) return VariableState.Unknown
+            state = flow.state
+        }
+        return state.takeIfChanged(incoming)
+    }
+
+    private fun directPostfixModifier(container: PsiElement): CrystalPostfixModifier? = when (container) {
+        is CrystalExpressionStatement -> container.postfixModifier
+        is CrystalAssignment -> container.postfixModifier
+        is CrystalIndexedAssignment -> container.postfixModifier
+        is CrystalMultiAssignment -> container.postfixModifier
+        is CrystalConstantAssignment -> container.postfixModifier
+        is CrystalReturnStatement -> container.postfixModifier
+        is CrystalBreakStatement -> container.postfixModifier
+        is CrystalNextStatement -> container.postfixModifier
+        is CrystalYieldStatement -> container.postfixModifier
+        is CrystalGroupedExpression -> container.postfixModifier
+        is CrystalPostfixModifier -> container.postfixModifier
+        else -> null
     }
 
     /** A later && operand executes only after every preceding operand was true. */

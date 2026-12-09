@@ -196,4 +196,14 @@ class CrystalGuardedMemberNavigationTest : BasePlatformTestCase() {
         })
         assertEmpty(targets("if error.responds_to?(:inner)\nerror.in<caret>ner\nend", "require \"./many\""))
     }
+
+    fun testPostfixIfRespondsToNavigatesToCompatibleSubtype() {
+        val bare = targets("error.in<caret>ner if error.responds_to? :inner")
+        assertEquals(setOf("Crystal::TypeException"), owners(bare))
+
+        val parens = targets("error.in<caret>ner if error.responds_to?(:inner)")
+        assertEquals(setOf("Crystal::TypeException"), owners(parens))
+
+        assertEmpty(targets("error.in<caret>ner unless error.responds_to? :inner"))
+    }
 }

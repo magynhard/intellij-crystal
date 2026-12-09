@@ -169,7 +169,9 @@ specified in [Static Finished Declarations](static-finished-declarations.md).
 
 A direct guard on a bound local or parameter, `value.responds_to?(:inner)` or
 `value.responds_to? :inner`, proves availability of that named member in the
-positive branch. `unless` else arms and surviving early-exit paths use the same
+positive branch — including bodies guarded by a postfix `if`/`unless` modifier
+(`type.accept(self) if type.responds_to? :accept`, `x.sub_only if x.is_a?(Sub)`,
+`x.upcase unless x.nil?`). `unless` else arms and surviving early-exit paths use the same
 condition polarity. The accepted argument is exactly one plain literal method
 symbol (`:name`, optionally with a `?`, `!`, or `=` suffix); strings, dynamic
 arguments, malformed argument lists, repeated method-call receivers, and direct

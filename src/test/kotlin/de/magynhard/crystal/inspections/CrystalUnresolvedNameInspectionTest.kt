@@ -1184,4 +1184,57 @@ class CrystalUnresolvedNameInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    // ==================== Postfix if/unless guards ====================
+
+    fun testPostfixIfRespondsToSuppressesUnresolvedMethodWarning() {
+        myFixture.configureByText("test.cr", """
+            class BaseType
+            end
+
+            class Visitor
+              def process(type : BaseType)
+                type.accept(self) if type.responds_to? :accept
+                type.accept(self) if type.responds_to?(:accept)
+              end
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testPostfixRespondsToDoesNotLeakToNextLineOrUnless() {
+        myFixture.configureByText("test.cr", """
+            class BaseType
+            end
+
+            class Visitor
+              def process(type : BaseType)
+                type.accept(self) if type.responds_to? :accept
+                type.<warning descr="Cannot find 'accept'">accept</warning>(self)
+                type.<warning descr="Cannot find 'accept'">accept</warning>(self) unless type.responds_to? :accept
+              end
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testPostfixIfIsAAndUnlessNilNarrowGuardedBody() {
+        myFixture.configureByText("test.cr", """
+            class BaseType
+            end
+
+            class SubType < BaseType
+              def sub_only
+              end
+            end
+
+            def run(type : BaseType, maybe : SubType?)
+              type.sub_only if type.is_a?(SubType)
+              maybe.sub_only unless maybe.nil?
+              maybe.sub_only if maybe
+              type.<warning descr="Cannot find 'sub_only'">sub_only</warning>
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }
