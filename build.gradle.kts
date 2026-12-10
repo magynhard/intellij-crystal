@@ -170,3 +170,49 @@ val stdlibParseAudit by intellijPlatformTesting.testIde.registering {
         outputs.cacheIf { false }
     }
 }
+
+val crystalAuditRoot = providers.gradleProperty("crystalAuditRoot")
+val crystalAuditReportDir = providers.gradleProperty("crystalAuditReportDir")
+val crystalAuditCrystalPath = providers.gradleProperty("crystalAuditCrystalPath")
+val crystalAuditAmeba = providers.gradleProperty("crystalAuditAmeba").orElse("true")
+val crystalAuditIncludePlatform = providers.gradleProperty("crystalAuditIncludePlatform").orElse("false")
+val crystalAuditIncludeParseInspection = providers.gradleProperty("crystalAuditIncludeParseInspection").orElse("false")
+val crystalAuditFailOn = providers.gradleProperty("crystalAuditFailOn").orElse("none")
+
+val diagnosticAudit by intellijPlatformTesting.testIde.registering {
+    task {
+        group = "verification"
+        description = "Runs programmatic IntelliJ DaemonCodeAnalyzer diagnostics (parser errors, annotators, external annotators, inspections, injections) on an external Crystal project."
+        classpath += files(
+            sourceSets.test.get().runtimeClasspath,
+            configurations["intellijPlatformTestClasspath"]
+        )
+        useJUnit()
+        filter {
+            includeTestsMatching(
+                "de.magynhard.crystal.audit.CrystalDiagnosticAuditTest.testRunExternalProjectAudit"
+            )
+            isFailOnNoMatchingTests = true
+        }
+        systemProperty("NO_FS_ROOTS_ACCESS_CHECK", "true")
+        systemProperty("crystal.diagnostic.audit.enabled", "true")
+        systemProperty("crystal.diagnostic.audit.root", crystalAuditRoot.orElse("").get())
+        systemProperty("crystal.diagnostic.audit.reportDir", crystalAuditReportDir.orElse("").get())
+        systemProperty(
+            "crystal.diagnostic.audit.defaultReportBaseDir",
+            layout.buildDirectory.dir("reports/diagnostic-audit").get().asFile.absolutePath
+        )
+        systemProperty("crystal.diagnostic.audit.crystalPath", crystalAuditCrystalPath.orElse("").get())
+        systemProperty("crystal.diagnostic.audit.amebaEnabled", crystalAuditAmeba.get())
+        systemProperty("crystal.diagnostic.audit.includePlatform", crystalAuditIncludePlatform.get())
+        systemProperty("crystal.diagnostic.audit.includeParseInspection", crystalAuditIncludeParseInspection.get())
+        systemProperty("crystal.diagnostic.audit.failOn", crystalAuditFailOn.get())
+        systemProperty("crystal.diagnostic.audit.pluginVersion", project.version.toString())
+        reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/diagnosticAudit"))
+        reports.html.outputLocation.set(layout.buildDirectory.dir("reports/tests/diagnosticAudit"))
+        maxHeapSize = "4g"
+        maxParallelForks = 1
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
+}

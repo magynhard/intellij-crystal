@@ -200,9 +200,9 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
     ): CrystalTypeResolution {
         val results = mutableListOf<CrystalTypeResolution>()
         for (typeName in receiverTypeNames) {
-            val identity = resolveTypeIdentity(typeName, callContext) ?: return CrystalTypeResolution.Unknown
+            val identity = resolveType(typeName, callContext) ?: return CrystalTypeResolution.Unknown
             val collection = hierarchy.collectNamedMethods(
-                identity.toShared(),
+                identity,
                 if (isStatic) CrystalReceiverMode.STATIC else CrystalReceiverMode.INSTANCE,
                 methodName
             )
@@ -222,12 +222,12 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                 val generic = CrystalTypeText.genericBaseAndArguments(typeName)
                 if (!isStatic && declared != null && generic?.second?.isNotEmpty() == true && owner != null) {
                     if (method.node.findChildByType(CrystalTypes.FORALL) != null) return CrystalTypeResolution.Unknown
-                    val bindings = hierarchy.ownerTypeBindings(identity.toShared(), generic.second, owner)
+                    val bindings = hierarchy.ownerTypeBindings(identity, generic.second, owner)
                         ?: return CrystalTypeResolution.Unknown
                     parseTypeSet(CrystalTypeText.substituteParameters(declared, bindings))
                 } else if (!isStatic && declared != null && owner != null && owner != identity.qualifiedName) {
                     if (method.node.findChildByType(CrystalTypes.FORALL) != null) return CrystalTypeResolution.Unknown
-                    val bindings = hierarchy.ownerTypeBindings(identity.toShared(), emptyList(), owner)
+                    val bindings = hierarchy.ownerTypeBindings(identity, emptyList(), owner)
                     if (!bindings.isNullOrEmpty()) {
                         parseTypeSet(CrystalTypeText.substituteParameters(declared, bindings))
                     } else resolveMethodReturn(method)
@@ -626,8 +626,20 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
     }
 
     private fun resolveUncached(element: PsiElement): CrystalTypeResolution {
-        if (element is CrystalBareArgument) return firstExpressionChild(element)?.let(::resolve)
-            ?: CrystalTypeResolution.Unknown
+        if (element is CrystalBareArgument) {
+            val valueChildren = bareArgumentTernaryChildren(element)
+            val ternary = findTernaryIndices(valueChildren)
+            if (ternary != null &&
+                ternary.second - ternary.first == 2 &&
+                valueChildren.lastIndex - ternary.second == 1 &&
+                valueChildren.subList(0, ternary.first).none { it.node.elementType == CrystalTypes.ASSIGN }
+            ) {
+                val trueExpression = valueChildren[ternary.first + 1]
+                val falseExpression = valueChildren[ternary.second + 1]
+                return mergeKnown(listOf(resolve(trueExpression), resolve(falseExpression)))
+            }
+            return firstExpressionChild(element)?.let(::resolve) ?: CrystalTypeResolution.Unknown
+        }
         if (element is CrystalStatement) return resolveStatement(element)
         if (element is CrystalExpressionStatement) {
             return element.expressionList.firstOrNull()?.let(::resolve) ?: knownType("Nil")
@@ -668,8 +680,13 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             is CrystalUnlessStatement -> resolveUnless(element)
             is CrystalCaseStatement -> resolveCase(element)
             is CrystalBeginStatement -> resolveBegin(element)
-            is CrystalVariableReference -> resolveVariableValue(element.text, element).result.let { variable ->
-                if (variable is CrystalTypeResolution.Unknown) resolveUnqualifiedCall(element.text, element) else variable
+            is CrystalVariableReference -> {
+                val variable = resolveVariableValue(element.text, element)
+                if (variable is VariableState.Bound || isLocalVariableOrParameter(element)) {
+                    variable.result
+                } else {
+                    resolveUnqualifiedCall(element.text, element)
+                }
             }
             is CrystalInstanceVarAccess, is CrystalClassVarAccess -> resolveVariableValue(element.text, element).result
             is CrystalMethodCallExpression -> resolveUnqualifiedCall(methodName(element), element)
@@ -1412,8 +1429,8 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             ?.let { root -> if (root.contains('(')) root.substring(root.indexOf('(')) else "" }
             .orEmpty()
         var receiver: ReceiverState = exactTypeRoot(baseElements)?.let { root ->
-            val identity = resolveTypeIdentity(root, callContext) ?: return CrystalTypeResolution.Unknown
-            ReceiverState.TypeObject(identity)
+            val identity = resolveType(root, callContext) ?: return CrystalTypeResolution.Unknown
+            ReceiverState.TypeObject(TypeIdentity(identity.simpleName, identity.qualifiedName))
         } ?: indexedReadResolution(baseElements)?.let { ReceiverState.Values(it) }
             ?: ReceiverState.Values(resolve(baseElements.singleOrNull() ?: return CrystalTypeResolution.Unknown))
 
@@ -1651,9 +1668,62 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             is CrystalIfStatement -> ifBranchIncoming(conditional, next, name, incoming)
             is CrystalUnlessStatement -> unlessBranchIncoming(conditional, next, name, incoming)
             is CrystalCaseStatement -> caseBranchIncoming(conditional, next, name, incoming)
-            else -> postfixBranchIncoming(container, next, name, incoming)
+            else -> ternaryBranchIncoming(container, next, name, incoming)
+                ?: postfixBranchIncoming(container, next, name, incoming)
                 ?: logicalOperandIncoming(container, next, name, incoming)
         }
+    }
+
+    private fun bareArgumentTernaryChildren(element: PsiElement): List<PsiElement> {
+        val children = significantChildren(element)
+        if (element !is CrystalBareArgument) return children
+        val questionIndex = children.indexOfFirst {
+            it.node.elementType == CrystalTypes.QUESTION && !isNilSafeIndexQuestion(children, it)
+        }
+        val limit = if (questionIndex >= 0) questionIndex else children.size
+        val colonIndex = children.subList(0, limit).indexOfFirst { it.node.elementType == CrystalTypes.COLON }
+        return if (colonIndex > 0 && children.getOrNull(colonIndex + 1) !is CrystalTypeReference) {
+            children.subList(colonIndex + 1, children.size)
+        } else {
+            children
+        }
+    }
+
+    private fun findTernaryIndices(children: List<PsiElement>): Pair<Int, Int>? {
+        val question = children.indexOfFirst { child ->
+            child.node.elementType == CrystalTypes.QUESTION && !isNilSafeIndexQuestion(children, child)
+        }
+        if (question < 0) return null
+        val colon = (question + 1 until children.size).firstOrNull {
+            children[it].node.elementType == CrystalTypes.COLON
+        } ?: return null
+        return question to colon
+    }
+
+    private fun ternaryBranchIncoming(
+        container: PsiElement,
+        next: PsiElement,
+        name: String,
+        incoming: VariableState,
+    ): VariableState? {
+        if (container !is CrystalExpression && container !is CrystalBareArgument) return null
+        val children = bareArgumentTernaryChildren(container)
+        val (question, colon) = findTernaryIndices(children) ?: return null
+        val nextIndex = children.indexOf(next)
+        if (nextIndex <= question || nextIndex == colon) return null
+        val assignBeforeQuestion = if (container is CrystalBareArgument) {
+            children.subList(0, question).indexOfLast { it.node.elementType == CrystalTypes.ASSIGN }
+        } else {
+            -1
+        }
+        val conditionStart = if (assignBeforeQuestion >= 0) assignBeforeQuestion + 1 else 0
+        val conditionParts = children.subList(conditionStart, question)
+        val condFlow = flowExpressionParts(conditionParts, name, incoming)
+        if (!condFlow.fallsThrough) return VariableState.Unknown
+        val conditionHolds = nextIndex < colon
+        val narrowed = narrowedBranchStateForParts(conditionParts, container, name, condFlow.state, conditionHolds)
+            ?: condFlow.state
+        return narrowed
     }
 
     /**
@@ -1723,7 +1793,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         if (container !is CrystalExpression && container !is CrystalCondition &&
             container !is CrystalGroupedExpression && container !is CrystalBareArgument
         ) return null
-        val children = significantChildren(container)
+        val children = bareArgumentTernaryChildren(container)
         // Mixed logical expressions retain the existing conservative flow.
         if (children.any { it.node.elementType == CrystalTypes.OR_OR }) return null
         val index = children.indexOf(next)
@@ -1738,8 +1808,15 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         val access = PsiTreeUtil.getParentOfType(container, CrystalDotCallAccess::class.java)
         val guard = access?.let { dotGuardCall(it, name) }
         val base = if (guard?.methodName == "is_a?" && container.text.trim() == guard.firstArgumentText?.trim()) {
-            firstTypeOperand(guard.firstArgumentText)?.let { narrowIsAByName(it.trim(), container, incoming, true) }
-                ?: incoming
+            val assignedBase = guard.assignRhs?.let { rhs ->
+                VariableState.Bound(
+                    resolve(rhs),
+                    CrystalVariableProvenance.ASSIGNMENT,
+                    guaranteesAfterWrite(incoming, access, name),
+                )
+            } ?: incoming
+            firstTypeOperand(guard.firstArgumentText)?.let { narrowIsAByName(it.trim(), container, assignedBase, true) }
+                ?: assignedBase
         } else incoming
         val state = trueAndSegments(segments, container, name, base)
         // Preserve effects in the current operand before the actual use site.
@@ -1763,9 +1840,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             state = if (segment.size == 1) {
                 narrowedBranchState(segment.single(), name, state, true) ?: state
             } else {
-                inlineIsAType(segment, name)?.let { type ->
-                    narrowIsAByName(type, context, state, true)
-                } ?: state
+                narrowedBranchStateForParts(segment, context, name, state, true) ?: state
             }
         }
         return state
@@ -1953,29 +2028,104 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         }
         // Inline `is_a?` shape: `Expression[var-ref, DOT, IS_A, (TypeRef)]`
         // carries no dot-call access; the method name is a dedicated token.
-        inlineIsAType(target, name)?.let { typeText ->
-            return narrowIsAByName(typeText, target, incoming, conditionHolds)
+        inlineIsAGuard(target, name)?.let { guard ->
+            return applyInlineIsAGuard(guard, target, name, incoming, conditionHolds)
         }
         // `x.nil?`, `.is_a?`, and `.responds_to?` dot-call shapes.
         val guard = dotGuardCall(target, name) ?: return null
-        if (guard.methodName == "nil?") {
-            return narrowNilCheck(incoming, conditionHolds)
+        return applyDotGuard(guard, target, name, incoming, conditionHolds)
+    }
+
+    private fun narrowedBranchStateForParts(
+        parts: List<PsiElement>,
+        context: PsiElement,
+        name: String,
+        incoming: VariableState,
+        conditionHolds: Boolean,
+    ): VariableState? {
+        if (!isNarrowableName(name)) return null
+        if (parts.size == 1) return narrowedBranchState(parts.single(), name, incoming, conditionHolds)
+        if (conditionHolds && parts.any { it.node.elementType == CrystalTypes.AND_AND } &&
+            parts.none { it.node.elementType == CrystalTypes.OR_OR }
+        ) {
+            return trueAndSegments(splitLogicalSegments(parts, CrystalTypes.AND_AND), context, name, incoming)
         }
-        if (guard.methodName == "is_a?") {
-            // `x.is_a? T && y` parses the logical chain into the guard's own
-            // argument list, so the proven type lives before the top-level
-            // logical operator (`x.is_a?(T) && y` per the compiler).
-            val typeText = firstTypeOperand(guard.firstArgumentText).orEmpty().trim()
-            return narrowIsAByName(typeText, target, incoming, conditionHolds)
+        if (parts.size == 3 && parts[0].firstChild == null &&
+            parts[0].node.elementType == CrystalTypes.IDENTIFIER && parts[0].text == name &&
+            parts[1].node.elementType == CrystalTypes.ASSIGN
+        ) {
+            val resolved = resolve(parts[2])
+            if (resolved !is CrystalTypeResolution.Known) return null
+            return narrowTruthiness(
+                VariableState.Bound(
+                    resolved,
+                    CrystalVariableProvenance.ASSIGNMENT,
+                    guaranteesAfterWrite(incoming, context, name),
+                ),
+                conditionHolds,
+            )
         }
-        if (guard.methodName == "responds_to?" && guard.argumentCount == 1 && conditionHolds && incoming is VariableState.Bound) {
-            val method = METHOD_SYMBOL.matchEntire(guard.firstArgumentText.orEmpty())?.groupValues?.get(1)
-                ?: return null
-            val scope = guardBindingScope(target, name) ?: return null
-            val methods = incoming.guaranteedMethods[scope].orEmpty() + method
-            return VariableState.Bound(incoming.result, incoming.provenance, incoming.guaranteedMethods + (scope to methods))
+        inlineIsAGuard(parts, name)?.let { guard ->
+            return applyInlineIsAGuard(guard, context, name, incoming, conditionHolds)
         }
-        return null
+        val guard = dotGuardCall(parts, name) ?: return null
+        return applyDotGuard(guard, context, name, incoming, conditionHolds)
+    }
+
+    private fun applyInlineIsAGuard(
+        guard: InlineIsAGuard,
+        context: PsiElement,
+        name: String,
+        incoming: VariableState,
+        conditionHolds: Boolean,
+    ): VariableState? {
+        val base = guard.assignRhs?.let { rhs ->
+            VariableState.Bound(
+                resolve(rhs),
+                CrystalVariableProvenance.ASSIGNMENT,
+                guaranteesAfterWrite(incoming, context, name),
+            )
+        } ?: incoming
+        return narrowIsAByName(guard.typeText, context, base, conditionHolds)
+            ?: if (guard.assignRhs != null) base else null
+    }
+
+    private fun applyDotGuard(
+        guard: DotGuardCall,
+        context: PsiElement,
+        name: String,
+        incoming: VariableState,
+        conditionHolds: Boolean,
+    ): VariableState? {
+        val base = guard.assignRhs?.let { rhs ->
+            VariableState.Bound(
+                resolve(rhs),
+                CrystalVariableProvenance.ASSIGNMENT,
+                guaranteesAfterWrite(incoming, guard.access, name),
+            )
+        } ?: incoming
+        val narrowed = when (guard.methodName) {
+            "nil?" -> narrowNilCheck(base, conditionHolds)
+            "is_a?" -> {
+                // `x.is_a? T && y` parses the logical chain into the guard's own
+                // argument list, so the proven type lives before the top-level
+                // logical operator (`x.is_a?(T) && y` per the compiler).
+                val typeText = firstTypeOperand(guard.firstArgumentText).orEmpty().trim()
+                narrowIsAByName(typeText, context, base, conditionHolds)
+            }
+            "responds_to?" -> {
+                if (guard.argumentCount == 1 && conditionHolds && base is VariableState.Bound) {
+                    val method = METHOD_SYMBOL.matchEntire(guard.firstArgumentText.orEmpty())?.groupValues?.get(1)
+                        ?: return if (guard.assignRhs != null) base else null
+                    val scope = guardBindingScope(guard.access, name)
+                        ?: return if (guard.assignRhs != null) base else null
+                    val methods = base.guaranteedMethods[scope].orEmpty() + method
+                    VariableState.Bound(base.result, base.provenance, base.guaranteedMethods + (scope to methods))
+                } else null
+            }
+            else -> null
+        }
+        return narrowed ?: if (guard.assignRhs != null) base else null
     }
 
     /**
@@ -2081,7 +2231,11 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
      * multi-element shapes are not single assignable forms.
      */
     private fun flatAssignRhs(target: PsiElement, name: String): PsiElement? {
-        if (target is CrystalGroupedExpression && target.node.findChildByType(CrystalTypes.ASSIGN) != null) {
+        if (target is CrystalGroupedExpression &&
+            target.postfixModifier == null &&
+            target.node.findChildByType(CrystalTypes.SEMICOLON) == null &&
+            target.node.findChildByType(CrystalTypes.ASSIGN) != null
+        ) {
             val expressions = target.expressionList
             if (expressions.size == 2 && unwrapGrouping(expressions.first()).let {
                     it is CrystalVariableReference && it.text == name
@@ -2098,20 +2252,51 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         return kids[2]
     }
 
-    /**
-     * The type text of an inline `x.is_a?(T)` / `x.is_a? T` shape for the bare
-     * tracked variable, or null. Only the exact flat shape qualifies; longer
-     * expressions (`x.is_a?(T) == true`) stay out of scope.
-     */
-    private fun inlineIsAType(target: PsiElement, name: String): String? {
-        if (target is CrystalDotCallAccess) return null
-        return inlineIsAType(significantChildren(target), name)
+    private data class GuardReceiver(val assignRhs: PsiElement?)
+
+    private data class InlineIsAGuard(val typeText: String, val assignRhs: PsiElement?)
+
+    private fun extractGuardReceiver(candidate: PsiElement, name: String): GuardReceiver? {
+        var current = unwrapGrouping(candidate)
+        while (current is CrystalGroupedExpression &&
+            current.node.findChildByType(CrystalTypes.ASSIGN) == null &&
+            current.node.findChildByType(CrystalTypes.SEMICOLON) == null &&
+            current.postfixModifier == null &&
+            current.expressionList.size == 1
+        ) {
+            current = unwrapGrouping(current.expressionList.single())
+        }
+        if (current is CrystalVariableReference && current.text == name) {
+            return GuardReceiver(assignRhs = null)
+        }
+        if (current is CrystalAssignment && assignmentName(current) == name) {
+            return GuardReceiver(assignRhs = assignmentRhs(current))
+        }
+        if (current is CrystalGroupedExpression &&
+            current.node.findChildByType(CrystalTypes.SEMICOLON) == null &&
+            current.postfixModifier == null &&
+            current.node.findChildByType(CrystalTypes.ASSIGN) != null
+        ) {
+            flatAssignRhs(current, name)?.let { rhs ->
+                return GuardReceiver(assignRhs = rhs)
+            }
+        }
+        return null
     }
 
-    private fun inlineIsAType(kids: List<PsiElement>, name: String): String? {
+    /**
+     * The type text of an inline `x.is_a?(T)` / `x.is_a? T` shape for the
+     * tracked variable (or parenthesized assignment `(x = rhs).is_a?(T)`),
+     * or null.
+     */
+    private fun inlineIsAGuard(target: PsiElement, name: String): InlineIsAGuard? {
+        if (target is CrystalDotCallAccess) return null
+        return inlineIsAGuard(significantChildren(target), name)
+    }
+
+    private fun inlineIsAGuard(kids: List<PsiElement>, name: String): InlineIsAGuard? {
         if (kids.size < 4) return null
-        val receiver = unwrapGrouping(kids[0])
-        if (receiver !is CrystalVariableReference || receiver.text != name) return null
+        val receiver = extractGuardReceiver(kids[0], name) ?: return null
         if (kids[1].node.elementType != CrystalTypes.DOT) return null
         if (kids[2].node.elementType != CrystalTypes.IS_A) return null
         val rest = kids.drop(3)
@@ -2122,7 +2307,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                 rest[2].node.elementType == CrystalTypes.RPAREN -> rest[1]
             else -> return null
         }
-        return typeRef.text.trim()
+        return InlineIsAGuard(typeRef.text.trim(), receiver.assignRhs)
     }
 
     /**
@@ -2163,14 +2348,13 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         val methodName: String,
         val firstArgumentText: String?,
         val argumentCount: Int,
+        val assignRhs: PsiElement? = null,
     )
 
     /**
-     * Recognizes `name.<method>` / `name.<method>(args)` guard shapes, where
-     * the receiver is the bare tracked variable: either flat siblings under
-     * one expression (`value.nil?` parses as `Expression[ref, DotCall(.nil?)]`)
-     * or a lone dot access whose receiver is the previous sibling. Anything
-     * else (chained receivers like `foo.bar.nil?`, extra siblings) stays out
+     * Recognizes `name.<method>` / `name.<method>(args)` and `(name = rhs).<method>`
+     * guard shapes, where the receiver is the tracked variable or grouped assignment.
+     * Anything else (chained receivers like `foo.bar.nil?`, extra siblings) stays out
      * of scope and yields null.
      */
     private fun dotGuardCall(target: PsiElement, name: String): DotGuardCall? {
@@ -2182,8 +2366,21 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             val directAccess = kids[1] as? CrystalDotCallAccess ?: return null
             kids[0] to directAccess
         }
-        val receiver = unwrapGrouping(receiverCandidate)
-        if (receiver !is CrystalVariableReference || receiver.text != name) return null
+        return buildDotGuardCall(receiverCandidate, access, name)
+    }
+
+    private fun dotGuardCall(parts: List<PsiElement>, name: String): DotGuardCall? {
+        if (parts.size != 2) return null
+        val access = parts[1] as? CrystalDotCallAccess ?: return null
+        return buildDotGuardCall(parts[0], access, name)
+    }
+
+    private fun buildDotGuardCall(
+        receiverCandidate: PsiElement,
+        access: CrystalDotCallAccess,
+        name: String,
+    ): DotGuardCall? {
+        val receiver = extractGuardReceiver(receiverCandidate, name) ?: return null
         val accessKids = significantChildren(access)
         val dotIndex = accessKids.indexOfFirst { it.node.elementType == CrystalTypes.DOT }
         if (dotIndex < 0) return null
@@ -2198,7 +2395,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             return null
         }
         val arguments = holder?.let(CrystalPsiCallArguments::argumentElements).orEmpty()
-        return DotGuardCall(access, methodName, arguments.firstOrNull()?.text?.trim(), arguments.size)
+        return DotGuardCall(access, methodName, arguments.firstOrNull()?.text?.trim(), arguments.size, receiver.assignRhs)
     }
 
     private fun previousSignificantSibling(element: PsiElement): PsiElement? {
@@ -2415,10 +2612,22 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         val property = (element as? CrystalStatement)?.propertyDeclaration
             ?: element as? CrystalPropertyDeclaration
         if (property != null) {
-            val propertyName = property.instanceVarAccess?.text ?: property.classVarAccess?.text
-            if (propertyName == name) return VariableFlow.falling(
-                VariableState.Bound(parseTypeSet(property.typeReference.text), CrystalVariableProvenance.ANNOTATION)
-            )
+            val propertyName = propertyDeclarationName(property)
+            if (propertyName == name) {
+                val rhs = property.expression
+                val rhsFlow = rhs?.let { flowElement(it, name, incoming) }
+                if (rhsFlow != null && !rhsFlow.fallsThrough) return rhsFlow
+                val bound = VariableState.Bound(
+                    parseTypeSet(property.typeReference.text),
+                    CrystalVariableProvenance.ANNOTATION,
+                    guaranteesAfterWrite(rhsFlow?.state ?: incoming, property, name),
+                )
+                val exceptional = rhsFlow?.exceptionalStates.orEmpty() +
+                    if (rhs != null && mayRaise(rhs)) listOf(VariableState.Unknown) else emptyList()
+                return VariableFlow(bound, true, exceptional, rhsFlow?.abruptExits.orEmpty())
+            } else if (property.expression != null) {
+                return flowElement(property.expression!!, name, incoming)
+            }
         }
         val assignment = when (element) {
             is CrystalAssignment -> element
@@ -2931,22 +3140,37 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         if (caseStatement != null) {
             return flowCaseBranches(caseStatement, name, incoming)
         }
-        val children = significantChildren(element)
+        val children = bareArgumentTernaryChildren(element)
         val firstType = children.firstOrNull()?.node?.elementType
         if (firstType == CrystalTypes.RETURN || firstType == CrystalTypes.BREAK ||
             firstType == CrystalTypes.NEXT
         ) return flowExpressionSegment(children, name, incoming)
-        val question = children.indexOfFirst { it.node.elementType == CrystalTypes.QUESTION }
+        val question = children.indexOfFirst {
+            it.node.elementType == CrystalTypes.QUESTION && !isNilSafeIndexQuestion(children, it)
+        }
+        val assignIndex = children.indexOfFirst { it.node.elementType == CrystalTypes.ASSIGN }
+        if (element is CrystalBareArgument && assignIndex > 0 && assignIndex < children.lastIndex &&
+            (question < 0 || assignIndex < question)
+        ) {
+            val rhsParts = children.subList(assignIndex + 1, children.size)
+            val rhsFlow = flowTernaryOrParts(rhsParts, element, name, incoming)
+            if (!rhsFlow.fallsThrough) return rhsFlow
+            val assignedName = children.take(assignIndex).lastOrNull()?.text
+            if (assignedName == name) {
+                val rhsType = resolveBareParts(rhsParts)
+                val exceptional = rhsFlow.exceptionalStates +
+                    if (rhsParts.any(::mayRaise)) listOf(VariableState.Unknown) else emptyList()
+                return VariableFlow(
+                    VariableState.Bound(rhsType, CrystalVariableProvenance.ASSIGNMENT, guaranteesAfterWrite(rhsFlow.state, element, name)),
+                    true,
+                    exceptional,
+                    rhsFlow.abruptExits,
+                )
+            }
+            return rhsFlow
+        }
         if (question >= 0) {
-            val colon = children.indexOfFirst { it.node.elementType == CrystalTypes.COLON }
-            if (colon <= question) return VariableFlow.falling(VariableState.Unknown)
-            val condition = flowExpressionParts(children.subList(0, question), name, incoming)
-            if (!condition.fallsThrough) return condition
-            val branches = listOf(
-                flowExpressionSegment(children.subList(question + 1, colon), name, condition.state),
-                flowExpressionSegment(children.subList(colon + 1, children.size), name, condition.state)
-            )
-            return mergeFlows(branches.sortedBy { it.state != condition.state }).withPriorEffects(condition)
+            return flowTernaryParts(children, element, name, incoming, question)
         }
         val logical = children.indexOfFirst {
             it.node.elementType == CrystalTypes.AND_AND || it.node.elementType == CrystalTypes.OR_OR
@@ -2954,27 +3178,13 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         if (logical >= 0) return flowLogicalExpression(children, name, incoming)
         val assignment = PsiTreeUtil.getChildOfType(element, CrystalAssignment::class.java)
         if (assignment != null) return flowElement(assignment, name, incoming)
-        val assignIndex = children.indexOfFirst { it.node.elementType == CrystalTypes.ASSIGN }
+        if (element is CrystalGroupedExpression) {
+            return flowGroupedExpression(element, name, incoming)
+        }
         if (assignIndex > 0 && assignIndex < children.lastIndex) {
             val assignedName = children.take(assignIndex).lastOrNull()?.text
             if (assignedName == name) {
                 val rhs = children[assignIndex + 1]
-                val rhsFlow = flowElement(rhs, name, incoming)
-                if (!rhsFlow.fallsThrough) return rhsFlow
-                val exceptional = rhsFlow.exceptionalStates +
-                    if (mayRaise(rhs)) listOf(VariableState.Unknown) else emptyList()
-                return VariableFlow(
-                    VariableState.Bound(resolve(rhs), CrystalVariableProvenance.ASSIGNMENT, guaranteesAfterWrite(rhsFlow.state, element, name)),
-                    true,
-                    exceptional,
-                    rhsFlow.abruptExits,
-                )
-            }
-        }
-        if (element is CrystalGroupedExpression && element.node.findChildByType(CrystalTypes.ASSIGN) != null) {
-            val expressions = element.expressionList
-            if (expressions.size >= 2 && expressions.first().text == name) {
-                val rhs = expressions.last()
                 val rhsFlow = flowElement(rhs, name, incoming)
                 if (!rhsFlow.fallsThrough) return rhsFlow
                 val exceptional = rhsFlow.exceptionalStates +
@@ -3013,6 +3223,149 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             exceptional.add(incoming)
         }
         return VariableFlow(if (sawAssignment) state else incoming, true, exceptional, exits)
+    }
+
+    private fun flowTernaryOrParts(
+        parts: List<PsiElement>,
+        context: PsiElement,
+        name: String,
+        incoming: VariableState,
+    ): VariableFlow {
+        val question = parts.indexOfFirst {
+            it.node.elementType == CrystalTypes.QUESTION && !isNilSafeIndexQuestion(parts, it)
+        }
+        return if (question >= 0) {
+            flowTernaryParts(parts, context, name, incoming, question)
+        } else {
+            flowExpressionParts(parts, name, incoming)
+        }
+    }
+
+    private fun flowTernaryParts(
+        children: List<PsiElement>,
+        context: PsiElement,
+        name: String,
+        incoming: VariableState,
+        question: Int,
+    ): VariableFlow {
+        val colon = (question + 1 until children.size).firstOrNull {
+            children[it].node.elementType == CrystalTypes.COLON
+        } ?: -1
+        if (colon <= question) return VariableFlow.falling(VariableState.Unknown)
+        val conditionParts = children.subList(0, question)
+        val condition = flowExpressionParts(conditionParts, name, incoming)
+        if (!condition.fallsThrough) return condition
+        val trueIncoming = narrowedBranchStateForParts(conditionParts, context, name, condition.state, true)
+            ?: condition.state
+        val falseIncoming = narrowedBranchStateForParts(conditionParts, context, name, condition.state, false)
+            ?: condition.state
+        val branches = listOf(
+            flowExpressionSegment(children.subList(question + 1, colon), name, trueIncoming),
+            flowExpressionSegment(children.subList(colon + 1, children.size), name, falseIncoming),
+        )
+        return mergeFlows(branches.sortedBy { it.state != condition.state }).withPriorEffects(condition)
+    }
+
+    private fun resolveBareParts(parts: List<PsiElement>): CrystalTypeResolution {
+        val question = parts.indexOfFirst {
+            it.node.elementType == CrystalTypes.QUESTION && !isNilSafeIndexQuestion(parts, it)
+        }
+        if (question >= 0) {
+            val colon = (question + 1 until parts.size).firstOrNull {
+                parts[it].node.elementType == CrystalTypes.COLON
+            } ?: return CrystalTypeResolution.Unknown
+            val trueExpr = parts.subList(question + 1, colon).singleOrNull() ?: return CrystalTypeResolution.Unknown
+            val falseExpr = parts.subList(colon + 1, parts.size).singleOrNull() ?: return CrystalTypeResolution.Unknown
+            return mergeKnown(listOf(resolve(trueExpr), resolve(falseExpr)))
+        }
+        return parts.singleOrNull()?.let(::resolve) ?: CrystalTypeResolution.Unknown
+    }
+
+    private fun flowGroupedExpression(
+        element: CrystalGroupedExpression,
+        name: String,
+        incoming: VariableState,
+    ): VariableFlow {
+        val postfix = element.postfixModifier
+        val children = significantChildren(element).filterNot { it === postfix }
+        val inner = if (children.firstOrNull()?.node?.elementType == CrystalTypes.LPAREN &&
+            children.lastOrNull()?.node?.elementType == CrystalTypes.RPAREN &&
+            children.size >= 2
+        ) {
+            children.subList(1, children.size - 1)
+        } else {
+            children
+        }
+
+        fun flowGroupSegment(segment: List<PsiElement>, base: VariableState): VariableFlow {
+            val assignIndex = segment.indexOfFirst { it.node.elementType == CrystalTypes.ASSIGN }
+            if (assignIndex > 0 && assignIndex < segment.lastIndex) {
+                val lhs = unwrapGrouping(segment[assignIndex - 1])
+                if (lhs is CrystalVariableReference && lhs.text == name) {
+                    val rhs = segment[assignIndex + 1]
+                    val rhsFlow = flowElement(rhs, name, base)
+                    if (!rhsFlow.fallsThrough) return rhsFlow
+                    val exceptional = rhsFlow.exceptionalStates +
+                        if (mayRaise(rhs)) listOf(VariableState.Unknown) else emptyList()
+                    return VariableFlow(
+                        VariableState.Bound(
+                            resolve(rhs),
+                            CrystalVariableProvenance.ASSIGNMENT,
+                            guaranteesAfterWrite(rhsFlow.state, element, name),
+                        ),
+                        true,
+                        exceptional,
+                        rhsFlow.abruptExits,
+                    )
+                }
+            }
+            return flowExpressionSegment(segment, name, base)
+        }
+
+        fun flowBody(base: VariableState): VariableFlow {
+            if (element.node.findChildByType(CrystalTypes.SEMICOLON) == null) {
+                return flowGroupSegment(inner, base)
+            }
+            val segments = mutableListOf<MutableList<PsiElement>>(mutableListOf())
+            for (child in inner) {
+                if (child.node.elementType == CrystalTypes.SEMICOLON) {
+                    segments.add(mutableListOf())
+                } else {
+                    segments.last().add(child)
+                }
+            }
+            var state = base
+            val exceptional = mutableListOf<VariableState>()
+            val exits = mutableListOf<VariableExit>()
+            for (segment in segments) {
+                if (segment.isEmpty()) continue
+                val next = flowGroupSegment(segment, state)
+                exceptional.addAll(next.exceptionalStates)
+                exits.addAll(next.abruptExits)
+                if (!next.fallsThrough) {
+                    return next.copy(exceptionalStates = exceptional, abruptExits = exits)
+                }
+                state = next.state
+            }
+            return VariableFlow(state, true, exceptional, exits)
+        }
+
+        if (postfix == null) return flowBody(incoming)
+        if (postfix.node.findChildByType(CrystalTypes.RESCUE) != null) {
+            val body = flowBody(incoming)
+            if (body.exceptionalStates.isEmpty()) return body
+            val rescue = flowElement(postfix.conditionElement(), name, exceptionalIncoming(body, incoming))
+            return mergeFlows(listOf(body.copy(exceptionalStates = emptyList()), rescue))
+        }
+        val condition = flowElement(postfix.conditionElement(), name, incoming)
+        if (!condition.fallsThrough) return condition
+        val body = flowBody(condition.state)
+        return VariableFlow(
+            if (body.fallsThrough) mergeStates(listOf(condition.state, body.state)) else condition.state,
+            fallsThrough = true,
+            exceptionalStates = condition.exceptionalStates + body.exceptionalStates,
+            abruptExits = condition.abruptExits + body.abruptExits,
+        )
     }
 
     private fun flowExpressionParts(
@@ -3297,10 +3650,25 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
     private fun containsAssignment(element: PsiElement, name: String): Boolean {
         if (isScopeBoundary(element) && element !is CrystalBlock) return false
         if (element is CrystalAssignment && assignmentName(element) == name) return true
+        if (element is CrystalPropertyDeclaration && propertyDeclarationName(element) == name) return true
         val children = significantChildren(element)
-        val assignIndex = children.indexOfFirst { it.node.elementType == CrystalTypes.ASSIGN }
-        if (assignIndex > 0 && children.take(assignIndex).lastOrNull()?.text == name) return true
+        if (children.indices.any { idx ->
+                idx > 0 && children[idx].node.elementType == CrystalTypes.ASSIGN && children[idx - 1].text == name
+            }
+        ) return true
         return element.children.any { containsAssignment(it, name) }
+    }
+
+    private fun propertyDeclarationName(property: CrystalPropertyDeclaration): String? =
+        property.instanceVarAccess?.text
+            ?: property.classVarAccess?.text
+            ?: property.node.findChildByType(CrystalTypes.IDENTIFIER)?.psi
+                ?.takeIf { property.node.findChildByType(CrystalTypes.SELF) == null && property.parent is CrystalStatement }
+                ?.text
+
+    private fun isLocalVariableOrParameter(reference: CrystalVariableReference): Boolean {
+        val ref = reference.reference as? CrystalReference ?: return false
+        return ref.resolveLocalDeclaration() != null
     }
 
     private fun assignmentName(assignment: CrystalAssignment): String? =
@@ -3534,14 +3902,17 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         val normalized = typeName.substringBefore('(').removePrefix("::").trim()
         val simpleName = normalized.substringAfterLast("::")
         if (simpleName.isEmpty() || simpleName[0].isLowerCase()) return null
-        val alias = CrystalIndexService.findAliases(simpleName, context.project, GlobalSearchScope.allScope(context.project))
-            .asSequence()
+        val aliases = CrystalIndexService.findAliases(simpleName, context.project, GlobalSearchScope.allScope(context.project))
             .filter(effectiveSources::contains)
-            .filter { CrystalPsiUtils.buildQualifiedName(it) == normalized }
-            .toList()
-            .singleOrNull() ?: return null
-        val target = alias.typeReference?.text?.takeIf { it.isNotBlank() } ?: return null
-        return resolveTypeIdentity(target, element) ?: resolveAliasType(target, element, depth + 1)
+        for (candidate in typeIdentityCandidates(normalized, typeName.startsWith("::"), element)) {
+            val matched = aliases.filter { CrystalPsiUtils.buildQualifiedName(it) == candidate }
+            if (matched.size > 1) return null
+            matched.singleOrNull()?.let { alias ->
+                val target = alias.typeReference?.text?.takeIf { it.isNotBlank() } ?: return null
+                return resolveTypeIdentity(target, alias) ?: resolveAliasType(target, alias, depth + 1)
+            }
+        }
+        return null
     }
 
     private fun exactTypeIdentities(simpleName: String, qualifiedName: String): List<CrystalTypeIdentity> {
@@ -3574,7 +3945,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         absolute: Boolean,
         element: PsiElement
     ): List<String> {
-        if (absolute || normalized.contains("::")) return listOf(normalized)
+        if (absolute) return listOf(normalized)
         return CrystalPsiUtils.buildLexicalQualifiedNameCandidates(normalized, element).toList()
     }
 
@@ -3804,16 +4175,39 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             .toList()
     }
 
+    private val hasPrimitivesConversions by lazy {
+        val manager = com.intellij.psi.PsiManager.getInstance(context.project)
+        effectiveSources.files.any { vf ->
+            vf.name == "primitives.cr" &&
+                manager.findFile(vf)?.text?.let { PRIMITIVES_NUMERIC_FOR.containsMatchIn(it) } == true
+        }
+    }
+
     private fun classMethods(name: String): List<CrystalMethodDefinition> = methodsByTypeCache.getOrPut(name) {
-        CrystalIndexService.findMethodsByClass(name, context.project, GlobalSearchScope.allScope(context.project))
+        val explicit = CrystalIndexService.findMethodsByClass(name, context.project, GlobalSearchScope.allScope(context.project))
             .filter(effectiveSources::contains)
             .toList() + types(name).flatMap { declaration ->
-                val written = if (declaration in finishedTypes) {
-                    PsiTreeUtil.findChildrenOfType(declaration, CrystalMethodDefinition::class.java).toList()
-                } else emptyList()
-                written + CrystalStaticDeclarations.accessorMethods(declaration) +
-                    if (declaration is CrystalEnumDefinition) CrystalStaticDeclarations.enumPredicates(declaration) else emptyList()
-            } + records(name).flatMap { CrystalStaticDeclarations.recordReaders(it.call) }
+            val written = if (declaration in finishedTypes) {
+                PsiTreeUtil.findChildrenOfType(declaration, CrystalMethodDefinition::class.java).toList()
+            } else emptyList()
+            written + CrystalStaticDeclarations.accessorMethods(declaration) +
+                if (declaration is CrystalEnumDefinition) CrystalStaticDeclarations.enumPredicates(declaration) else emptyList()
+        } + records(name).flatMap { CrystalStaticDeclarations.recordReaders(it.call) }
+        if (!hasPrimitivesConversions || name !in CrystalStaticDeclarations.PRIMITIVE_NUMERIC_TYPES) {
+            return@getOrPut explicit
+        }
+        val primitiveOwner = types(name).firstOrNull {
+            it is CrystalStructDefinition && CrystalPsiUtils.buildQualifiedName(it) == name
+        } ?: return@getOrPut explicit
+        val explicitNames = explicit.asSequence()
+            .filter {
+                !CrystalPsiUtils.isSelfMethod(it) &&
+                    (it.stub?.ownerQualifiedName ?: CrystalPsiUtils.methodOwnerQualifiedName(it)) == name
+            }
+            .mapNotNull { it.name }
+            .toSet()
+        explicit + CrystalStaticDeclarations.primitiveNumericMethods(primitiveOwner)
+            .filter { it.name !in explicitNames }
     }
 
     private sealed interface ReceiverState {
@@ -3917,3 +4311,5 @@ private val COMPOUND_ASSIGN_OPERATOR_TYPES = setOf(
     CrystalTypes.AMPERSAND_ASSIGN, CrystalTypes.PIPE_ASSIGN, CrystalTypes.CARET_ASSIGN,
     CrystalTypes.OR_OR_ASSIGN, CrystalTypes.AND_AND_ASSIGN,
 )
+
+private val PRIMITIVES_NUMERIC_FOR = Regex("struct\\s+\\{\\{\\s*num\\.id\\s*\\}\\}")

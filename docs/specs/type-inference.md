@@ -76,8 +76,16 @@ result `Unknown`; the resolver never picks the first reverse descendant assignme
   not become the protected expression's value.
 - Method and block parameters are incoming bindings. External/internal parameter names use the
   internal body name.
-- Local variables stop at the nearest method/macro or file boundary. Block parameters shadow outer
-  bindings only inside their block.
+- Statement-level typed local variable declarations (`x : T = expr` / `x : T`,
+  excluding ivars/cvars/`self`) bind `x` in local reference resolution and
+  variable flow with annotation provenance (`T`), evaluating `expr` first and
+  invalidating prior `responds_to?` guarantees.
+- Local variables and method/block parameters shadow same-named methods: when a
+  `CrystalVariableReference` resolves to a local declaration or parameter,
+  expression resolution never falls back to `resolveUnqualifiedCall` even if
+  its inferred type is `Unknown`. Local variables stop at the nearest
+  method/macro or file boundary. Block parameters shadow outer bindings only
+  inside their block.
 - Instance variables stop at the nearest class, module, struct, or enum. Nested and sibling types
   never inherit lexical instance-variable evidence from an outer type.
 
@@ -93,8 +101,11 @@ Branch conditions refine a local's or parameter's union for the branches they pr
 `if x` drops `Nil` (the `else` keeps only falsy members), `unless x.nil?` and the `else`
 of `if x.nil?` drop `Nil`, `if x.is_a?(T)` replaces the state with `T` (the `else`
 subtracts it from a known union), `case x when T` replaces it per arm (the `else`
-keeps the remainder), conditional assignment (`if x = expr`) binds first, and abrupt
-guards (`return "" if x.nil?`) narrow the fall-through. Type-set guards stay syntactically
+keeps the remainder), conditional assignment (`if x = expr`) binds first, ternary
+expressions (`cond ? then_expr : else_expr`) apply the same narrowing to `then_expr`
+(true polarity) and `else_expr` (false polarity) without misreading nil-safe
+indexing `[]?` as a ternary, and abrupt guards (`return "" if x.nil?`) narrow
+the fall-through. Type-set guards stay syntactically
 direct — bare variables, `.nil?`, and `.is_a?(Type)` only; binary conditions, negations,
 method calls, `== nil`, loops, `in` patterns,
 and macros keep the incoming type set. Reassignment inside a branch overwrites the refined
@@ -115,7 +126,10 @@ inside an arm replace its refinement, and non-type patterns do not narrow it.
 
 Within a pure `&&` chain, a direct `is_a?` guard refines the tracked local in
 subsequent operands, including a chain used as a postfix `unless` condition.
-Grouped standalone guards also use the existing direct-guard rules. Operands
+Grouped standalone guards also use the existing direct-guard rules. Parenthesized
+assignment guards (`(target = rhs).is_a?(Type)`, `(target = rhs).nil?`,
+`(target = rhs).responds_to?(:m)`) evaluate `rhs` first, bind `target`, and apply
+their guard narrowing to later `&&` operands and positive branches. Operands
 are folded in order, so an intervening assignment replaces the refinement.
 `x.is_a? T && y` parses the logical chain into the guard's own argument list,
 so the proven type cuts before the top-level logical operator and the parser
@@ -242,7 +256,10 @@ compound operators (`+=`, `-=`, `*=`, etc.) dispatch through the binary operator
 for the skipped path, and postfix `rescue` merges the successful value with the handler value.
 `alignof(T)` and `instance_alignof(T)` resolve to `Int32` alongside `sizeof` / `instance_sizeof` /
 `offsetof`. Inherited generic module/superclass return annotations also substitute bindings through
-implicit primitive superclasses (e.g. `Int32` → `Int` → `Number` → `Comparable(Number)`).
+implicit primitive superclasses (e.g. `Int32` → `Int` → `Number` → `Comparable(Number)`), and when
+stdlib `primitives.cr` declares its numeric conversion loop (`struct {{num.id}}`), `CrystalStaticDeclarations`
+synthesizes typed conversion signatures (`to_i`, `to_u`, `to_f`, `to_i8`–`to_u128`, `to_f32`, `to_f64`,
+and `unsafe_chr` on integer primitives) for primitive numeric structs that lack explicit written defs.
 
 Logical operators return values, not a fixed `Bool`:
 
@@ -291,9 +308,13 @@ mutual recursion terminate as `Unknown`, and completed method results are memoiz
 
 ## Type Identity And Hierarchy
 
-Simple constants resolve by ordered lexical identity: the nearest enclosing qualified candidate is
-checked first, then each outer candidate, then the global identity. The first exact identity shadows
-later candidates. Qualified and absolute references require their exact identity. Generic roots are
+Simple and relative qualified constants (without leading `::`) resolve by ordered
+lexical identity: the nearest enclosing qualified candidate is checked first, then each
+outer candidate, then the global identity (`Analysis::Visitor` inside
+`Crystalline::Workspace` tries `Crystalline::Workspace::Analysis::Visitor`,
+`Crystalline::Analysis::Visitor`, then `Analysis::Visitor`, across types, aliases,
+superclasses, and forged edges). The first exact identity shadows later candidates.
+Absolute references (`::A::B`) require their exact global identity. Generic roots are
 normalized by one exact-root utility for receiver, superclass, include, and extend lookup.
 
 `CrystalMethodHierarchy` is session-owned and caches exact declarations, methods by exact type,

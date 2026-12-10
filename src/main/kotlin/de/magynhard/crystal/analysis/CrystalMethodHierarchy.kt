@@ -206,16 +206,17 @@ internal class CrystalMethodHierarchy(
 
     /** [resolveEdge] without a written type reference: the edge text lives on the forged class stub. */
     private fun resolveForgedEdge(moduleName: String, edgeContext: PsiElement): CrystalTypeIdentity? {
-        val candidates = if (moduleName.contains("::")) {
-            listOf(moduleName)
+        val simpleName = moduleName.substringAfterLast("::")
+        val candidates = if (moduleName.startsWith("::")) {
+            listOf(moduleName.removePrefix("::"))
         } else {
             lexicalTypeCandidates(moduleName, edgeContext)
         }
         for (candidate in candidates) {
-            val identities = findTypesByName(moduleName).mapNotNull(CrystalPsiUtils::buildQualifiedName)
+            val identities = findTypesByName(simpleName).mapNotNull(CrystalPsiUtils::buildQualifiedName)
                 .filter { it == candidate }.distinct()
             if (identities.size > 1) return null
-            identities.singleOrNull()?.let { return CrystalTypeIdentity(moduleName, it) }
+            identities.singleOrNull()?.let { return CrystalTypeIdentity(simpleName, it) }
         }
         return null
     }
@@ -533,10 +534,10 @@ internal class CrystalMethodHierarchy(
         val root = reference?.text?.let(::normalizeExactTypeRoot) ?: return null
         val simpleName = root.substringAfterLast("::")
         val absolute = reference.text.filterNot(Char::isWhitespace).startsWith("::")
-        val candidates = if (absolute || root.contains("::")) {
+        val candidates = if (absolute) {
             listOf(root)
         } else {
-            lexicalTypeCandidates(simpleName, edgeContext)
+            lexicalTypeCandidates(root, edgeContext)
         }
         // A type is never its own superclass: `class ExceptionPage < ExceptionPage`
         // inside `module Kemal` lexically matches Kemal::ExceptionPage first, but

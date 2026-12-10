@@ -349,6 +349,16 @@ class CrystalReference(
             (element as PsiNameIdentifierOwner).name == targetName) {
             return element
         }
+        // Local typed variable declaration (`node : LSP::SelectionRange? = chain`).
+        if (element is CrystalPropertyDeclaration &&
+            element.parent is CrystalStatement &&
+            element.instanceVarAccess == null &&
+            element.classVarAccess == null &&
+            element.node.findChildByType(CrystalTypes.SELF) == null
+        ) {
+            val target = element.node.findChildByType(CrystalTypes.IDENTIFIER)?.psi
+            if (target?.text == targetName) return target
+        }
         for (child in element.children) {
             val result = findAssignmentWithName(child, targetName)
             if (result != null) return result

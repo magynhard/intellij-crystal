@@ -138,28 +138,37 @@ Parser grammar changes require a focused parser fixture and golden file with no 
   `https://plugins.jetbrains.com/docs/intellij/`, then the exact target-build source or tag in
   `intellij-community`, then community references. Derive the target build from `build.gradle.kts`.
 
-## External Inspection Audit
+## External Diagnostic Audit
 
 For parser, stub/index, resolution, type-inference, or inspection changes with broad real-project
-impact, run the external audit when the required local RubyMine and Crystal environment is available:
+impact, run the programmatic diagnostic audit against a target Crystal project:
 
 ```bash
 scripts/crystal-inspect-audit.sh /path/to/project
+# or directly via Gradle:
+./gradlew diagnosticAudit -PcrystalAuditRoot=/path/to/project
 ```
+
+This runs headless IntelliJ Platform `DaemonCodeAnalyzer` passes (parser errors filtered via
+`CrystalHighlightErrorFilter`, `CrystalAnnotator`, `CrystalUnionContinuationAnnotator`,
+`AmebaExternalAnnotator`, all registered Crystal inspections, and injected Crystal fragments)
+using the provisioned `intellijIdea` test distribution — no RubyMine installation or
+`rubymine.key` license is required.
 
 Use a trusted, isolated, disposable checkout unless the user explicitly permits modifying the target.
 Install its locked dependencies before the audit, including development dependencies. Installation
 can execute third-party hooks, so never do this for an untrusted project or in an environment exposing
 unrelated credentials. Run the parse preflight and require zero `PsiErrorElement`, or establish and
-record a known baseline before interpreting inspection changes:
+record a known baseline before interpreting diagnostic changes:
 
 ```bash
 ./gradlew stdlibParseAudit -PcrystalCorpus=external -PcrystalStdlibRoot=/path/to/project
 ```
 
 Record the target revision and never modify the external project merely to make the plugin audit pass.
-The audit requires access to the RubyMine license but isolates only IDE state, not operating-system
-access. Mechanics, output semantics, and known limits are in `docs/specs/headless-inspect-audit.md`.
+`diagnosticAudit` and `stdlibParseAudit` share the `build/idea-sandbox` instance directory and must
+run sequentially (`maxParallelForks = 1`, no concurrent `runIde`). Mechanics, CLI options, output
+formats, and known limits are in `docs/specs/headless-inspect-audit.md`.
 
 ## Documentation Policy
 

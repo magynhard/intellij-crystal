@@ -37,9 +37,38 @@ internal object CrystalStaticDeclarations {
     private val ACCESSOR = Key.create<SmartPsiElementPointer<PsiElement>>("crystal.static.accessor.origin")
     private val VIEW = Key.create<Boolean>("crystal.static.declaration.view")
     private val CONSTRUCTOR_HOOK = Key.create<Boolean>("crystal.static.constructor.hook")
+    private val PRIMITIVE_NUMERIC_METHODS_KEY =
+        Key.create<com.intellij.psi.util.CachedValue<View<CrystalMethodDefinition>>>("crystal.static.primitive.numeric.methods")
     private val TYPE_PATH = Regex("(?:::)?[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*\\??")
     private val ENUM_ACRONYM_BOUNDARY = Regex("([\\p{Lu}\\p{N}]+)([\\p{Lu}][\\p{Ll}])")
     private val ENUM_WORD_BOUNDARY = Regex("([\\p{Ll}\\p{N}])([\\p{Lu}])")
+    private val PRIMITIVE_INTEGER_TYPES = setOf(
+        "Int8", "Int16", "Int32", "Int64", "Int128",
+        "UInt8", "UInt16", "UInt32", "UInt64", "UInt128",
+    )
+    internal val PRIMITIVE_NUMERIC_TYPES = PRIMITIVE_INTEGER_TYPES + setOf("Float32", "Float64")
+    private val PRIMITIVE_CONVERSION_SIGNATURES = listOf(
+        "to_i" to "Int32",
+        "to_u" to "UInt32",
+        "to_f" to "Float64",
+        "to_i8" to "Int8",
+        "to_i16" to "Int16",
+        "to_i32" to "Int32",
+        "to_i64" to "Int64",
+        "to_i128" to "Int128",
+        "to_u8" to "UInt8",
+        "to_u16" to "UInt16",
+        "to_u32" to "UInt32",
+        "to_u64" to "UInt64",
+        "to_u128" to "UInt128",
+        "to_f32" to "Float32",
+        "to_f64" to "Float64",
+    ).flatMap { (name, returnType) ->
+        listOf(
+            "def $name : $returnType\nend",
+            "def $name! : $returnType\nend",
+        )
+    }
 
     fun finishedTypes(context: PsiElement, sources: CrystalEffectiveSourceSet): List<CrystalNamedElement> =
         CrystalIndexService.findMacros("finished", context.project, GlobalSearchScope.allScope(context.project))
@@ -298,6 +327,27 @@ internal object CrystalStaticDeclarations {
         val value = CrystalTypeSetResolver.resolve(statements.single()) as? CrystalTypeResolution.Known
             ?: return null
         return value.types.singleOrNull()?.name
+    }
+
+    /** Macro-generated numeric conversions from stdlib `primitives.cr` (lines 434-458, 492-494). */
+    fun primitiveNumericMethods(declaration: CrystalNamedElement): List<CrystalMethodDefinition> {
+        if (declaration !is CrystalStructDefinition) return emptyList()
+        val owner = CrystalPsiUtils.buildQualifiedName(declaration) ?: return emptyList()
+        if (owner !in PRIMITIVE_NUMERIC_TYPES) return emptyList()
+        return CachedValuesManager.getCachedValue(declaration, PRIMITIVE_NUMERIC_METHODS_KEY) {
+            val signatures = buildList {
+                addAll(PRIMITIVE_CONVERSION_SIGNATURES)
+                if (owner in PRIMITIVE_INTEGER_TYPES) add("def unsafe_chr : Char\nend")
+            }
+            val file = parse(declaration, "struct $owner\n${signatures.joinToString("\n")}\nend")
+            val methods = file?.let {
+                PsiTreeUtil.findChildrenOfType(it, CrystalMethodDefinition::class.java).toList()
+            }.orEmpty()
+            CachedValueProvider.Result.create(
+                View(methods, declaration.containingFile),
+                declaration.containingFile,
+            )
+        }.elements
     }
 
     /** The compiler generates an instance query for every written enum member. */

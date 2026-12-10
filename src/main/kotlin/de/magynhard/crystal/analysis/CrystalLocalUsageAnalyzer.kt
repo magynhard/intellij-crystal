@@ -391,7 +391,12 @@ class CrystalLocalUsageAnalyzer(private val root: PsiElement) {
 
     private fun flowRegularElement(element: PsiElement, frame: Frame, incoming: State): Flow {
         var state = incoming
-        if (element.node.elementType == CrystalTypes.IDENTIFIER && isLocalReadIdentifier(element)) {
+        val elementType = element.node.elementType
+        val isIndexedReceiverKeyword = element.parent is CrystalIndexedAssignment &&
+            CrystalTokenTypes.KEYWORD_VARIABLES.contains(elementType)
+        if ((elementType == CrystalTypes.IDENTIFIER || isIndexedReceiverKeyword) &&
+            isLocalReadIdentifier(element)
+        ) {
             frame.lookup(element.text, element.textOffset)?.let { read(it, state, frame) }
         }
         when (element) {

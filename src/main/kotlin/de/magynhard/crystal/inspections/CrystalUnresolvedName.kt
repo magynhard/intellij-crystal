@@ -10,11 +10,14 @@ import de.magynhard.crystal.analysis.CrystalReceiverMode
 import de.magynhard.crystal.analysis.CrystalEffectiveSourceSet
 import de.magynhard.crystal.analysis.CrystalRequireGraphService
 import de.magynhard.crystal.analysis.CrystalRequireVisibility
+import de.magynhard.crystal.analysis.CrystalStaticDeclarations
 import de.magynhard.crystal.analysis.CrystalTypeIdentity
+import de.magynhard.crystal.analysis.CrystalTypeResolutionSession
 import de.magynhard.crystal.analysis.CrystalTypeSetResolver
 import de.magynhard.crystal.analysis.CrystalAnnotationResolver
 import de.magynhard.crystal.completion.CrystalTypeCompletionProvider
 import de.magynhard.crystal.lexer.CrystalTokenTypes
+import de.magynhard.crystal.navigation.CrystalAccessorCoupling
 import de.magynhard.crystal.psi.*
 import de.magynhard.crystal.stubs.CrystalIndexService
 
@@ -152,6 +155,11 @@ object CrystalUnresolvedName {
         ) {
             return null
         }
+        if (!isAbsoluteTypeReference(context) &&
+            isInsideMacroUncertainTypeNamespace(context, sources)
+        ) {
+            return null
+        }
         if (hasIndexedType(name, context) || hasIndexedRecord(name, context) || hasIndexedAlias(name, context) ||
             hasIndexedConstant(name, context) || hasIndexedLib(name, context)
         ) {
@@ -184,10 +192,32 @@ object CrystalUnresolvedName {
         sources: CrystalEffectiveSourceSet,
     ): Boolean {
         return try {
-            CrystalRequireVisibility.isTypeNameVisible(name, context.project, allScope(context), sources)
+            val identities = typeLookupIdentities(name, context)
+            CrystalRequireVisibility.isTypeQualifiedNameVisible(
+                name,
+                identities,
+                context.project,
+                allScope(context),
+                sources,
+            )
         } catch (_: Throwable) {
             false
         }
+    }
+
+    private fun typeLookupIdentities(name: String, context: PsiElement): List<String> {
+        val clean = name.substringBefore("(").removePrefix("::")
+        if (name.startsWith("::") || isAbsoluteTypeReference(context)) {
+            return listOf(clean)
+        }
+        return CrystalPsiUtils.buildLexicalQualifiedNameCandidates(clean, context).toList()
+    }
+
+    private fun isAbsoluteTypeReference(context: PsiElement): Boolean = when (context) {
+        is CrystalTypePath -> context.text.trimStart().startsWith("::")
+        is CrystalNamespaceAccess ->
+            CrystalReceiverExpression.extractExactConstantTypeRoot(context)?.startsWith("::") == true
+        else -> false
     }
 
     /**
@@ -247,16 +277,20 @@ object CrystalUnresolvedName {
             // alias receiver is known, and member resolution through it is
             // unjudgeable until the type session unwraps aliases — silence.
             val aliasReceiver = isAliasTypeVisible(simpleName, access)
-            if (!isReceiverTypeVisible(cleanRoot, access) &&
+            val session = CrystalTypeSetResolver.session(access)
+            if (!isReceiverTypeVisible(cleanRoot, access, session) &&
                 !aliasReceiver &&
                 !isVisibleConstantRoot(access, simpleName) &&
-                !isLibVisible(cleanRoot, access)
+                !isLibVisible(cleanRoot, access) &&
+                !isImplicitNamespaceReceiverVisible(cleanRoot, access) &&
+                !isMacroUncertainOrEnumMemberReceiver(cleanRoot, access, session)
             ) {
                 if (hasSameFileConstantAssignment(access, simpleName)) return null
                 if (hasSameFileAlias(simpleName, access)) return null
-                if (hasVisibleRecord(cleanRoot, access)) return null
+                if (hasVisibleRecord(cleanRoot, access, session)) return null
                 if (!visibilityKnown(access)) return null
-                val kind = if (hasIndexedType(simpleName, access) || hasIndexedRecord(simpleName, access) ||
+                val kind = if (hasIndexedQualifiedType(cleanRoot, simpleName, access) ||
+                    hasIndexedRecord(simpleName, access) ||
                     hasIndexedAlias(simpleName, access) ||
                     hasIndexedConstant(simpleName, access) ||
                     hasIndexedLib(simpleName, access)
@@ -357,7 +391,29 @@ object CrystalUnresolvedName {
 
     private fun hasIndexedType(name: String, context: PsiElement): Boolean {
         return try {
-            CrystalRequireVisibility.hasIndexedType(name, context.project, allScope(context))
+            CrystalRequireVisibility.hasIndexedTypeQualifiedName(
+                name,
+                typeLookupIdentities(name, context),
+                context.project,
+                allScope(context),
+            )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun hasIndexedQualifiedType(
+        cleanRoot: String,
+        simpleName: String,
+        context: PsiElement,
+    ): Boolean {
+        return try {
+            CrystalRequireVisibility.hasIndexedTypeQualifiedName(
+                simpleName,
+                typeLookupIdentities(cleanRoot, context),
+                context.project,
+                allScope(context),
+            )
         } catch (_: Throwable) {
             false
         }
@@ -473,12 +529,242 @@ object CrystalUnresolvedName {
         }
     }
 
-    private fun isReceiverTypeVisible(root: String, context: PsiElement): Boolean {
+    private fun isReceiverTypeVisible(
+        root: String,
+        context: PsiElement,
+        session: CrystalTypeResolutionSession = CrystalTypeSetResolver.session(context),
+    ): Boolean {
         return try {
-            CrystalTypeSetResolver.session(context).resolveType(root, context) != null
+            session.resolveType(root, context) != null
         } catch (_: Throwable) {
             false
         }
+    }
+
+    /**
+     * True when [cleanRoot] names an implicit parent namespace created by a
+     * qualified `class A::B` / `module A::B` / `struct A::B` / `enum A::B`
+     * declaration in [context]'s effective require closure.
+     */
+    private fun isImplicitNamespaceReceiverVisible(cleanRoot: String, context: PsiElement): Boolean {
+        return try {
+            val sources = requireSources(context) ?: return false
+            val scope = allScope(context)
+            val absolute = cleanRoot.startsWith("::")
+            val normalized = cleanRoot.removePrefix("::")
+            val candidates = if (absolute) {
+                listOf(normalized)
+            } else {
+                CrystalPsiUtils.buildLexicalQualifiedNameCandidates(normalized, context).toList()
+            }
+            candidates.any { CrystalRequireVisibility.isImplicitNamespaceVisible(it, context.project, scope, sources) }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isInsideMacroUncertainTypeNamespace(
+        context: PsiElement,
+        sources: CrystalEffectiveSourceSet,
+    ): Boolean {
+        return try {
+            val enclosing = CrystalPsiUtils.getEnclosingType(context) ?: return false
+            val qualified = CrystalPsiUtils.buildQualifiedName(enclosing) ?: return false
+            val session = CrystalTypeSetResolver.session(context)
+            var prefix: String? = qualified
+            while (!prefix.isNullOrEmpty()) {
+                val identity = session.resolveType(prefix, context)
+                if (identity != null && session.findExactTypeDeclarations(identity).any {
+                        hasTypeBodyMacroUncertainty(it, sources)
+                    }
+                ) {
+                    return true
+                }
+                prefix = prefix.substringBeforeLast("::", "").takeIf { it.isNotEmpty() }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * True when a qualified DOT receiver's absence cannot be proven because:
+     * 1. Its immediate resolved parent is an `enum` declaring the constant
+     *    (`Color::Red.value`), or
+     * 2. A resolved ancestor namespace in `effectiveSources` contains
+     *    body-level macro uncertainty (macro controls/interpolations, opaque
+     *    `macro finished`, or non-accessor/non-record macro invocations such as
+     *    `Enum.string` / `Enum.number` inside `module LSP`), which may generate
+     *    nested enums or constants absent from stub indexes.
+     */
+    private fun isMacroUncertainOrEnumMemberReceiver(
+        cleanRoot: String,
+        context: PsiElement,
+        session: CrystalTypeResolutionSession,
+    ): Boolean {
+        return try {
+            val sources = session.effectiveSources.takeIf { it.files.isNotEmpty() } ?: return false
+            val absolute = cleanRoot.startsWith("::")
+            val normalized = cleanRoot.removePrefix("::")
+            val candidates = if (absolute) {
+                listOf(normalized)
+            } else {
+                CrystalPsiUtils.buildLexicalQualifiedNameCandidates(normalized, context).toList()
+            }
+            for (candidate in candidates) {
+                if (!candidate.contains("::")) continue
+                val memberName = candidate.substringAfterLast("::")
+                val immediateParent = candidate.substringBeforeLast("::")
+                var prefix: String? = immediateParent
+                while (!prefix.isNullOrEmpty()) {
+                    val lookup = if (absolute) "::$prefix" else prefix
+                    val identity = session.resolveType(lookup, context)
+                    if (identity != null) {
+                        val declarations = session.findExactTypeDeclarations(identity)
+                        val enumDeclarations = if (prefix == immediateParent) {
+                            declarations.filterIsInstance<CrystalEnumDefinition>()
+                        } else {
+                            emptyList()
+                        }
+                        if (enumDeclarations.any { decl ->
+                                decl.enumBody?.enumConstantList.orEmpty().any { constant ->
+                                    constant.node.findChildByType(CrystalTypes.CONSTANT)?.text == memberName
+                                }
+                            }
+                        ) {
+                            return true
+                        }
+                        if (declarations.any { hasTypeBodyMacroUncertainty(it, sources) }) {
+                            return true
+                        }
+                        if (enumDeclarations.isNotEmpty()) {
+                            return false
+                        }
+                    }
+                    prefix = prefix.substringBeforeLast("::", "").takeIf { it.isNotEmpty() }
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun hasTypeBodyMacroUncertainty(
+        declaration: CrystalNamedElement,
+        sources: CrystalEffectiveSourceSet,
+    ): Boolean {
+        if (CrystalPsiUtils.isInsideMacroControlRegion(declaration)) return true
+        if (declaration is CrystalEnumDefinition) {
+            val body = declaration.enumBody ?: return false
+            return body.macroControlList.isNotEmpty() || body.macroInterpolationList.isNotEmpty()
+        }
+        val classBody = when (declaration) {
+            is CrystalClassDefinition -> declaration.classBody
+            is CrystalModuleDefinition -> declaration.classBody
+            is CrystalStructDefinition -> declaration.classBody
+            else -> null
+        } ?: return false
+        for (member in directTypeBodyMembers(classBody)) {
+            when (member) {
+                is CrystalMacroControl, is CrystalMacroInterpolation -> return true
+                is CrystalMacroDefinition -> if (isOpaqueFinishedMacro(member)) return true
+                is CrystalMethodCallExpression, is CrystalBareMethodCallExpression -> {
+                    if (CrystalAccessorCoupling.isAccessorMacroCall(member)) continue
+                    if (member is CrystalMethodCallExpression && CrystalPsiUtils.recordName(member) != null) continue
+                    val callName = CrystalCallExtractor.extractMethodName(member) ?: continue
+                    if (callName in PRELUDE_MACROS || callableMacros(callName, member).isNotEmpty()) {
+                        return true
+                    }
+                }
+                is CrystalDotCallAccess -> {
+                    val call = CrystalCallExtractor.extractDotCall(member) ?: continue
+                    val receiverRoot = CrystalReceiverExpression.extractExactConstantTypeRoot(call.receiver)
+                        ?.substringBefore("(")?.trim()?.removePrefix("::") ?: continue
+                    if (isReceiverMacroCall(call.methodName, receiverRoot, member, sources)) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun directTypeBodyMembers(classBody: CrystalClassBody): List<PsiElement> {
+        val result = mutableListOf<PsiElement>()
+        fun collect(element: PsiElement) {
+            when (element) {
+                is CrystalStatement,
+                is CrystalExpressionStatement,
+                is CrystalExpression,
+                is CrystalVisibilityModifier,
+                -> element.children.forEach(::collect)
+                else -> result.add(element)
+            }
+        }
+        classBody.children.forEach(::collect)
+        return result
+    }
+
+    private fun isOpaqueFinishedMacro(macro: CrystalMacroDefinition): Boolean {
+        if (macro.name != "finished") return false
+        val body = macro.macroBody ?: return false
+        if (body.text.isBlank()) return false
+        val syntax = CrystalStaticDeclarations.finishedSyntax(macro) ?: return true
+        val wrapper = PsiTreeUtil.findChildOfType(syntax, CrystalModuleDefinition::class.java) ?: return true
+        val members = wrapper.classBody?.children.orEmpty().flatMap { child ->
+            when (child) {
+                is CrystalStatement, is CrystalExpressionStatement, is CrystalExpression ->
+                    child.children.toList()
+                else -> listOf(child)
+            }
+        }.filterNot { it is PsiWhiteSpace || it.node?.elementType == CrystalTypes.NEWLINE }
+        return members.isEmpty() || members.any { it !is CrystalClassDefinition }
+    }
+
+    private fun isReceiverMacroCall(
+        methodName: String,
+        receiverRoot: String,
+        context: PsiElement,
+        sources: CrystalEffectiveSourceSet,
+    ): Boolean {
+        if (receiverMacros(methodName, receiverRoot, context).isNotEmpty()) return true
+        return CrystalIndexService.findMacros(methodName, context.project, allScope(context)).any { macro ->
+            CrystalRequireVisibility.isVisible(macro, sources) && explicitMacroReceiver(macro) == receiverRoot
+        }
+    }
+
+    private fun explicitMacroReceiver(macro: CrystalMacroDefinition): String? {
+        val segments = mutableListOf<String>()
+        var expectConstant = true
+        var sawMacro = false
+        var child = macro.node.firstChildNode
+        while (child != null) {
+            val type = child.elementType
+            if (!sawMacro) {
+                if (type == CrystalTypes.MACRO) sawMacro = true
+                child = child.treeNext
+                continue
+            }
+            when (type) {
+                CrystalTypes.LPAREN, CrystalTypes.MACRO_BODY -> break
+                CrystalTypes.DOT -> return segments.joinToString("::").takeIf { segments.isNotEmpty() }
+                CrystalTypes.CONSTANT -> {
+                    if (!expectConstant) return null
+                    segments.add(child.text)
+                    expectConstant = false
+                }
+                CrystalTypes.DOUBLE_COLON -> {
+                    if (expectConstant) return null
+                    expectConstant = true
+                }
+                com.intellij.psi.TokenType.WHITE_SPACE -> Unit
+                else -> return null
+            }
+            child = child.treeNext
+        }
+        return null
     }
 
     /**
@@ -580,9 +866,12 @@ object CrystalUnresolvedName {
         return segments
     }
 
-    private fun hasVisibleRecord(name: String, context: PsiElement): Boolean {
+    private fun hasVisibleRecord(
+        name: String,
+        context: PsiElement,
+        session: CrystalTypeResolutionSession = CrystalTypeSetResolver.session(context),
+    ): Boolean {
         return try {
-            val session = CrystalTypeSetResolver.session(context)
             val lookup = if (context is CrystalTypePath && context.text.trimStart().startsWith("::") && !name.startsWith("::"))
                 "::$name" else name
             val identity = session.resolveType(lookup, context) ?: return false

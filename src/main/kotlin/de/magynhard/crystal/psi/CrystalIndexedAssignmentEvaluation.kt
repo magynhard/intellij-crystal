@@ -1,6 +1,8 @@
 package de.magynhard.crystal.psi
 
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiWhiteSpace
+import de.magynhard.crystal.lexer.CrystalTokenTypes
 
 internal data class CrystalIndexedAssignmentEvaluation(
     val targetElements: List<PsiElement>,
@@ -10,9 +12,24 @@ internal data class CrystalIndexedAssignmentEvaluation(
 )
 
 internal fun CrystalIndexedAssignment.evaluationComponents(): CrystalIndexedAssignmentEvaluation {
-    val rhs = nestedAssignment ?: expression
+    val rhs = indexedAssignment ?: nestedAssignment ?: expression
+    val targetElements = node.getChildren(null)
+        .asSequence()
+        .map { it.psi }
+        .takeWhile {
+            it !== rhs &&
+                it !== postfixModifier &&
+                !CrystalTokenTypes.ASSIGN_OPS.contains(it.node.elementType)
+        }
+        .filterNot {
+            it is PsiWhiteSpace ||
+                it.node.elementType == CrystalTypes.NEWLINE ||
+                it.node.elementType == CrystalTypes.LBRACKET ||
+                it.node.elementType == CrystalTypes.RBRACKET
+        }
+        .toList()
     return CrystalIndexedAssignmentEvaluation(
-        targetElements = children.takeWhile { it !== rhs }.filter { it !== postfixModifier },
+        targetElements = targetElements,
         rhs = rhs,
         compound = node.findChildByType(CrystalTypes.ASSIGN) == null,
         shortCircuit = node.findChildByType(CrystalTypes.OR_OR_ASSIGN) != null ||

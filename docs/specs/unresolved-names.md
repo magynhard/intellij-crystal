@@ -45,8 +45,12 @@ the constant rule per segment, with the root rule for qualified paths.
    `macros.cr` and `object/properties.cr`). Always known, even without a
    configured SDK.
 3. An indexed declaration is visible through the current file's require
-   closure: types via exact file membership, unqualified calls via
-   `visibleMethods` + `callableUnqualified` (top-level methods and the
+   closure: types via exact file membership (including implicit parent
+   namespaces declared by qualified `class`/`module`/`struct`/`enum` `A::B`
+   headers in `effectiveSources`, checked against exact lexical/qualified
+   identities so nested `Outer::A::Inner` never leaks as top-level `A`, while
+   unrequired qualified declarations remain `WEAK WARNING`), unqualified calls
+   via `visibleMethods` + `callableUnqualified` (top-level methods and the
    implicit-self scope of the enclosing type), macros by existence. Type
    **aliases** are indexed declarations too (alias index): a require-visible
    or same-file alias counts as known wherever its name appears — as DOT
@@ -165,6 +169,17 @@ call-argument inspections:
 - Incomplete or suppressed DOT receivers, macro-uncertain enclosing types
   (named-method collection incomplete for an implicit-self bare call),
   macro-interpolated callees or receivers: silent.
+  Likewise, qualified DOT receivers (`LSP::CodeActionKind.parse(...)`,
+  `LSP::SymbolKind::Function.value`) and relative nested constants inside an
+  enclosing namespace stay silent when a resolved ancestor namespace in
+  `effectiveSources` contains body-level macro generation (`Enum.string` /
+  `Enum.number`, other non-accessor/non-record body-level macro invocations,
+  `{% ... %}`, `{{ ... }}`, or opaque `macro finished`), or when the immediate
+  resolved parent is an `enum` declaring that constant (`Color::Red.value`).
+  Complete, macro-free namespaces (including modules with only
+  `property`/`getter`/`setter` accessor macros, static `record` declarations,
+  or body-level runtime `def` calls) still flag missing nested DOT receivers
+  (`PlainModule::Missing.foo`, `Color::Typo.value`).
 - Interpolated type paths such as `UInt{{n}}` are generated names, not missing
   references to their static prefixes. They remain silent without suppressing
   ordinary non-interpolated type paths in the same compile-time loop.

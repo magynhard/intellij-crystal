@@ -1461,4 +1461,79 @@ class CrystalUnusedVariableInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    // ==================== Indexed assignment receivers ====================
+
+    fun testIndexedAssignmentOnDotChainReceiverReadsLocalVariable() {
+        myFixture.configureByText("test.cr", """
+            def record_var(type, name, value)
+              summary_type = ensure_type(type.to_s)
+              summary_type.instance_vars[name] = value
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testSimpleIndexedAssignmentReadsReceiverIndexAndValue() {
+        myFixture.configureByText("test.cr", """
+            def update
+              arr = [0, 0]
+              i = 1
+              v = 42
+              arr[i] = v
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testShortCircuitAndChainedIndexedAssignmentReadsReceiversAndPreservesFallback() {
+        myFixture.configureByText("test.cr", """
+            def update
+              arr = [nil] of Int32?
+              i = 0
+              v = 1
+              arr[i] ||= v
+
+              a = [nil] of Int32?
+              b = [0]
+              x = "old"
+              a[0] ||= b[0] = x = 1
+              puts x
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testKeywordVariableIndexedAssignmentReceiverCountsAsRead() {
+        myFixture.configureByText("test.cr", """
+            def update
+              out = [0]
+              out[0] = 1
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testIndexedAssignmentDotMemberDoesNotReadSameNamedUnusedLocal() {
+        myFixture.configureByText("test.cr", """
+            def record_var(type, name, value)
+              <weak_warning descr="Variable 'instance_vars' is never used">instance_vars</weak_warning> = {} of String => String
+              <weak_warning descr="Variable 'unused' is never used">unused</weak_warning> = 1
+              summary_type = ensure_type(type.to_s)
+              summary_type.instance_vars[name] = value
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testIndexedAssignmentReceiverReassignmentStillWarnsOnOverwrittenDefinition() {
+        myFixture.configureByText("test.cr", """
+            def record_var(type, name, value)
+              <weak_warning descr="Value assigned to 'summary_type' is never used">summary_type</weak_warning> = ensure_type("other")
+              summary_type = ensure_type(type.to_s)
+              summary_type.instance_vars[name] = value
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

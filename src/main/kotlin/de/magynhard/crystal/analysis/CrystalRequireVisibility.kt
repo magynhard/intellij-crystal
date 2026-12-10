@@ -5,13 +5,22 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiElement
+import com.intellij.psi.StubBasedPsiElement
 import com.intellij.psi.search.GlobalSearchScope
+import com.intellij.psi.stubs.PsiFileStub
+import com.intellij.psi.stubs.StubIndex
 import com.intellij.psi.util.PsiTreeUtil
 import de.magynhard.crystal.psi.CrystalConstantAssignment
 import de.magynhard.crystal.psi.CrystalLibDefinition
 import de.magynhard.crystal.psi.CrystalMethodDefinition
+import de.magynhard.crystal.psi.CrystalNamedElement
 import de.magynhard.crystal.psi.CrystalPsiUtils
+import de.magynhard.crystal.stubs.CrystalClassByEnclosingIndex
+import de.magynhard.crystal.stubs.CrystalClassDefinitionStub
+import de.magynhard.crystal.stubs.CrystalEnumDefinitionStub
 import de.magynhard.crystal.stubs.CrystalIndexService
+import de.magynhard.crystal.stubs.CrystalModuleDefinitionStub
+import de.magynhard.crystal.stubs.CrystalStructDefinitionStub
 import de.magynhard.crystal.sdk.CrystalStdlibResolver
 
 /**
@@ -112,10 +121,68 @@ internal object CrystalRequireVisibility {
     }
 
     /**
+     * True when the stub index holds at least one type declaration whose
+     * simple name is [simpleName] and qualified name is in [identities] within
+     * [sources], or an implicit parent namespace matching one of [identities]
+     * in [sources].
+     */
+    fun isTypeQualifiedNameVisible(
+        simpleName: String,
+        identities: Collection<String>,
+        project: Project,
+        scope: GlobalSearchScope,
+        sources: CrystalEffectiveSourceSet,
+    ): Boolean {
+        if (sources.files.isEmpty()) return false
+        var visible = false
+        try {
+            CrystalIndexService.processTypes(simpleName, project, scope) { element ->
+                if (sources.contains(element) && CrystalPsiUtils.stubAwareQualifiedName(element) in identities) {
+                    visible = true
+                    false
+                } else {
+                    true
+                }
+            }
+        } catch (_: Throwable) {
+            // A single broken index entry must not abort lookup.
+        }
+        return visible || identities.any { isImplicitNamespaceVisible(it, project, scope, sources) }
+    }
+
+    /**
+     * True when the stub index holds any type declaration with simple name
+     * [simpleName] and qualified name in [identities], or an implicit parent
+     * namespace matching one of [identities], visible or not.
+     */
+    fun hasIndexedTypeQualifiedName(
+        simpleName: String,
+        identities: Collection<String>,
+        project: Project,
+        scope: GlobalSearchScope,
+    ): Boolean {
+        var found = false
+        try {
+            CrystalIndexService.processTypes(simpleName, project, scope) { element ->
+                if (CrystalPsiUtils.stubAwareQualifiedName(element) in identities) {
+                    found = true
+                    false
+                } else {
+                    true
+                }
+            }
+        } catch (_: Throwable) {
+            // Fall through with whatever was observed.
+        }
+        return found || identities.any { hasIndexedImplicitNamespace(it, project, scope) }
+    }
+
+    /**
      * True when the stub index holds at least one type declaration [name]
-     * whose defining file is part of [sources]. Stops at the first visible
-     * declaration instead of loading every same-named PSI element. Returns
-     * false for an empty snapshot.
+     * whose defining file is part of [sources], or an implicit parent namespace
+     * declared via a qualified header (`class A::B`) in [sources]. Stops at
+     * the first visible declaration instead of loading every same-named PSI
+     * element. Returns false for an empty snapshot.
      */
     fun isTypeNameVisible(
         name: String,
@@ -137,11 +204,12 @@ internal object CrystalRequireVisibility {
         } catch (_: Throwable) {
             // A single broken index entry must not abort completion.
         }
-        return visible
+        return visible || isImplicitNamespaceVisible(name, project, scope, sources)
     }
 
     /**
-     * True when the stub index holds any type declaration [name], visible or
+     * True when the stub index holds any type declaration [name] (explicit or
+     * implicit parent namespace of a qualified `A::B` declaration), visible or
      * not. Lets callers distinguish "known but unrequired" (hide) from
      * "unknown to the index" (best-effort offer, e.g. stdlib without an
      * indexed SDK).
@@ -156,7 +224,95 @@ internal object CrystalRequireVisibility {
         } catch (_: Throwable) {
             // Fall through with whatever was observed.
         }
+        return found || hasIndexedImplicitNamespace(name, project, scope)
+    }
+
+    /**
+     * True when [sources] contains a type declaration whose qualified name has
+     * [namespace] as an implicit enclosing namespace prefix (e.g. `class A::B`
+     * or `class A::B::C` implicitly declares `A` and `A::B` in Crystal).
+     *
+     * Uses [CrystalClassByEnclosingIndex] keyed by each distinct segment of
+     * [namespace] and verifies the full qualified prefix so nested
+     * declarations like `Outer::A::Inner` never satisfy top-level `A`.
+     */
+    fun isImplicitNamespaceVisible(
+        namespace: String,
+        project: Project,
+        scope: GlobalSearchScope,
+        sources: CrystalEffectiveSourceSet,
+    ): Boolean {
+        if (sources.files.isEmpty()) return false
+        return anyMatchingNestedType(namespace, project, scope) { element ->
+            sources.contains(element)
+        }
+    }
+
+    /**
+     * True when any indexed type declaration has [namespace] as an implicit
+     * enclosing namespace prefix, visible or not.
+     */
+    fun hasIndexedImplicitNamespace(
+        namespace: String,
+        project: Project,
+        scope: GlobalSearchScope,
+    ): Boolean = anyMatchingNestedType(namespace, project, scope) { true }
+
+    private inline fun anyMatchingNestedType(
+        namespace: String,
+        project: Project,
+        scope: GlobalSearchScope,
+        crossinline predicate: (CrystalNamedElement) -> Boolean,
+    ): Boolean {
+        val normalized = namespace.removePrefix("::")
+        val keys = normalized.split("::").filter { it.isNotEmpty() }.distinct()
+        val rootKey = keys.firstOrNull() ?: return false
+        val requiredPrefix = "$normalized::"
+        var found = false
+        for (key in keys) {
+            if (found) break
+            try {
+                StubIndex.getInstance().processElements(
+                    CrystalClassByEnclosingIndex.KEY,
+                    key,
+                    project,
+                    scope,
+                    null,
+                    CrystalNamedElement::class.java,
+                ) { element ->
+                    if (predicate(element) && matchesNamespacePrefix(element, rootKey, normalized, requiredPrefix)) {
+                        found = true
+                        false
+                    } else {
+                        true
+                    }
+                }
+            } catch (_: Throwable) {
+                // A single broken index entry must not abort lookup.
+            }
+        }
         return found
+    }
+
+    private fun matchesNamespacePrefix(
+        element: CrystalNamedElement,
+        rootKey: String,
+        normalized: String,
+        requiredPrefix: String,
+    ): Boolean {
+        if (rootKey == normalized) {
+            val stub = (element as? StubBasedPsiElement<*>)?.stub
+            val hasTopLevelQualifiedStub = stub?.parentStub is PsiFileStub<*> &&
+                when (stub) {
+                    is CrystalClassDefinitionStub -> stub.enclosingNamespace == rootKey
+                    is CrystalModuleDefinitionStub -> stub.enclosingNamespace == rootKey
+                    is CrystalStructDefinitionStub -> stub.enclosingNamespace == rootKey
+                    is CrystalEnumDefinitionStub -> stub.enclosingNamespace == rootKey
+                    else -> false
+                }
+            if (hasTopLevelQualifiedStub) return true
+        }
+        return CrystalPsiUtils.stubAwareQualifiedName(element)?.startsWith(requiredPrefix) == true
     }
 
     /**

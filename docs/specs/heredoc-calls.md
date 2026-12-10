@@ -151,6 +151,13 @@ treatment through `# language=` comments (see below).
   string coloring of `HEREDOC_CONTENT`/`STRING_ESCAPE` is skipped — the
   injected fragment supplies its own colors; delimiter enforcement is
   unaffected. Non-injectable heredocs keep the enforced string colors.
+- **Semantic inspection boundary:** non-ECR injected Crystal fragments
+  (`<<-CRYSTAL`, `<<-CR`, `# language=crystal` strings/percent literals/symbols —
+  any injected non-local `VirtualFileWindow` whose host is not
+  `EmbeddedCrystalFile`) receive syntax highlighting only and are excluded
+  from `CrystalUnresolvedName` and `CrystalUnusedVariable` inspections
+  (`CrystalInspectionScope.isNonEcrInjectedFragment`). Embedded Crystal
+  (`.ecr`) injections remain inspected under `embedded-crystal.md`.
 - **Write-back:** single-place bodies (raw heredocs, interpolation-free) map
   the injected fragment 1:1, so fragment-editor edits are written back exactly.
   Multi-place (interpolated) bodies are not reconstructed from the flat

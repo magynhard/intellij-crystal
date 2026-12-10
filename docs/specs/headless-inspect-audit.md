@@ -1,126 +1,123 @@
-# Headless Inspect Code Audit (external projects)
+# Headless Programmatic Diagnostic Audit (external projects)
 
-How the plugin's inspections are run autonomously — without opening a GUI IDE —
-against arbitrary external projects (kemal, shards, stdlib trees) to find false
-positives and parse gaps in bulk. The command:
+How the plugin's full editor diagnostics are run autonomously — without opening a GUI IDE,
+RubyMine installation, or commercial `rubymine.key` license — against arbitrary external Crystal
+projects (kemal, shards, crystalline, stdlib trees) to find false positives, resolution gaps,
+annotator issues, and parse errors in bulk.
+
+## Commands & Options
 
 ```bash
-scripts/crystal-inspect-audit.sh /path/to/project
+scripts/crystal-inspect-audit.sh <project-dir> \
+  [--output <dir>] \
+  [--crystal <path>] \
+  [--no-ameba] \
+  [--include-platform] \
+  [--include-parse-inspection] \
+  [--fail-on none|error|warning|any]
 ```
+
+Or invoke the underlying Gradle task directly:
+
+```bash
+./gradlew diagnosticAudit -PcrystalAuditRoot=/path/to/project \
+  [-PcrystalAuditReportDir=/path/to/out] \
+  [-PcrystalAuditCrystalPath=/path/to/crystal] \
+  [-PcrystalAuditAmeba=true|false] \
+  [-PcrystalAuditIncludePlatform=true|false] \
+  [-PcrystalAuditIncludeParseInspection=true|false] \
+  [-PcrystalAuditFailOn=none|error|warning|any]
+```
+
+### Exit Codes (`scripts/crystal-inspect-audit.sh`)
+
+- `0`: Audit completed cleanly and `--fail-on` threshold was not exceeded.
+- `1`: `--fail-on` threshold exceeded or the underlying `diagnosticAudit` runner failed.
+- `2`: Invalid CLI arguments, missing/invalid `<project-dir>`, or an explicit `--crystal <path>`
+  that does not exist or is not executable. (When `--crystal` is omitted and no `crystal` binary is
+  found on `PATH`, the runner logs `crystal: not found (stdlib skipped)` and runs a stdlib-free
+  audit rather than failing.)
 
 ## Mechanism
 
-- A preflight requires GNU-compatible `flock`, `git`, `install`, `readlink`,
-  `stat`, and `unzip`, plus Python 3, an executable Gradle wrapper, RubyMine
-  build 262 or newer, and a readable non-symlinked license key. Override the
-  default key path with `RUBYMINE_KEY=/path/to/rubymine.key`.
-- `./gradlew buildPlugin` builds the dev plugin zip; the Gradle wrapper
-  verifies its pinned distribution checksum. The plugin is installed into an
-  isolated RubyMine instance (`AUDIT_HOME`, default `/tmp/opencode/rm-audit`)
-  via `-Didea.{config,system,plugins,log}.path` set through
-  `RUBYMINE_VM_OPTIONS`. The user's real IDE settings are never modified. The
-  license key is copied into the isolated config with mode `0600` and removed
-  by an exit trap after success, failure, or interruption.
-- The inspection run uses the **classic `inspect` command**
-  (`rubymine.sh inspect <project> <profile.xml> <output>`), NOT RubyMine's
-  Ruby-oriented `rinspect` variant: against kemal in RM-262, `rinspect` exits
-  after reporting that no Gemfile exists, and its `--profile` option rejects
-  both file paths and names. The legacy command is language-neutral, accepts a
-  profile file, and writes per-inspection XML.
-- The inspection run itself happens in two phases. **Phase A** runs the
-  offline `inspect` command against a one-file scratch project (inside the
-  isolated `AUDIT_HOME`) with the base profile; the run's `.descriptions.xml`
-  enumerates every tool class the IDE knows. **Phase B** generates
-  `crystal-audit.xml` from that list: every non-Crystal tool is explicitly
-  disabled, the ten Crystal inspections (including `CrystalParseError`) are
-  explicitly enabled, and the real project is inspected with that generated
-  profile. Default-enabled platform tools previously executed their own heavy
-  machinery (spell checker, RegExp host, javadoc, database SQL tools), poured
-  dozens of noise findings into reports, and crashed the run once (RegExp
-  inspection on a bundled `_search.js` of an external repo); the generated
-  profile makes Crystal the only executed family and keeps runs deterministic.
-- The profile enables all ten Crystal inspections
-  (`CrystalTypeMismatch`, `CrystalArgumentCount`, `CrystalUnusedVariable`,
-  `CrystalEmptyCollection`, `CrystalLibFunParameterType`,
-  `CrystalSingleQuoteString`, `CrystalColonSpacing`, `CrystalInstanceVarType`,
-  `CrystalRequireContext`, `CrystalParseError`). `CrystalParseError`
-  (`enabledByDefault="false"` in `plugin.xml`) exports raw parser
-  diagnostics as inspection problems, so offline reports finally show
-  `PsiErrorElement` line/description directly instead of only knock-on
-  inspection results; the editor error highlighter is unaffected because the
-  inspection is opt-in.
-- Results land in `$AUDIT_HOME/out/*.xml`; the script prints every Crystal
-  problem as `file:line: description` plus a total. Findings inside non-`.cr`
-  files (injected Crystal fragments in markdown fences etc.) are counted
-  separately as `NOISE` and excluded from the `.cr` total. Each invocation gets
-  a separate IDE log under `$AUDIT_HOME/logs/<run-id>/idea.log` and records the
-  target revision, plugin version, and RubyMine build in `audit-metadata.txt`.
+- **Headless IntelliJ Platform `DaemonCodeAnalyzer` runner (`CrystalDiagnosticAuditTest`)**:
+  - Backed by the `diagnosticAudit` `intellijPlatformTesting.testIde` task in `build.gradle.kts`,
+    running against the provisioned `intellijIdea` distribution (`NO_FS_ROOTS_ACCESS_CHECK="true"`,
+    `maxParallelForks = 1`, `maxHeapSize = "4g"`).
+  - The external audit method `testRunExternalProjectAudit` is gated strictly on
+    `crystal.diagnostic.audit.enabled=true` (set only by `diagnosticAudit`), so ordinary
+    `./gradlew test` runs execute only the synthetic self-tests in `CrystalDiagnosticAuditTest` and
+    never touch external projects.
+- **Project opening, roots, and settings lifecycle**:
+  - `scripts/crystal-inspect-audit.sh` resolves `<project-dir>`, `--output <dir>`, and
+    `--crystal <path>` to canonical/absolute paths before `cd` into the repository root.
+  - `CrystalDiagnosticAuditTest` opens the canonicalized `targetRoot` via `ProjectManagerEx.openProject`
+    so `project.basePath` matches `VfsUtil.isAncestor` and `CrystalInspectionScope.isUnderShardLibDir`.
+  - Pre-existing `.idea/` directories are preserved (`hadIdeaDir`); newly created `.idea/` directories
+    in writable targets without prior `.idea/` are cleaned up in `finally`.
+  - If the opened project has no modules/content roots, a temporary `.iml` module is created and
+    `targetRoot` is attached as its content root (plus `spec/` as a test source root when `shard.yml`
+    is present) so `ProjectFileIndex.isInContent` and `StubIndex` behave identically to a real IDE session.
+  - `CrystalSettings` (`crystalPath`, `amebaEnabled`) is applied **before** clearing
+    `CrystalStdlibResolver` and `AmebaBinary` caches, attaching missing stdlib roots via
+    `CrystalStdlibLibraryRegistrationActivity` + `CrystalStdlibIndexRefresher`, and waiting for smart mode.
+- **Dynamic inspection profile configuration**:
+  - Iterates `ProjectInspectionProfileManager.getInstance(project).currentProfile.getAllTools()`
+    dynamically (no hardcoded tool list).
+  - All Crystal-owned inspections (`groupDisplayName == "Crystal"`, `shortName.startsWith("Crystal")`,
+    or `shortName == "Ameba"`) retain their `enabledByDefault` state (`CrystalParseError` stays
+    disabled by default unless `--include-parse-inspection` / `-PcrystalAuditIncludeParseInspection=true`
+    is passed, because `DaemonCodeAnalyzer` already captures filtered `PsiErrorElement`s directly).
+  - Non-Crystal platform inspections (SpellChecker, Grazie, RegExp, YAML, etc.) are disabled unless
+    `--include-platform` / `-PcrystalAuditIncludePlatform=true` is passed.
+- **Full editor pass execution**:
+  - Opens a real headless `Editor` for each eligible file (`*.cr`, `*.ecr`, and project-root `shard.yml`),
+    runs `DaemonCodeAnalyzer` (`GeneralHighlightingPass`, `LocalInspectionsPass`, injected-language
+    passes for `<<-CRYSTAL` / ECR / RegExp, and `ExternalToolPass` for `AmebaExternalAnnotator`),
+    waits for external annotators (`waitForExternalAnnotators`), and collects all `HighlightInfo`s at
+    `HighlightSeverity.WEAK_WARNING` and above (capturing `ERROR`, `WARNING`, `WEAK_WARNING` while
+    excluding `INFORMATION` syntax coloring).
+  - Captures `SyntaxError` (`PsiErrorElement` filtered by `CrystalHighlightErrorFilter`),
+    `CrystalAnnotator`, `CrystalUnionContinuationAnnotator`, `AmebaExternalAnnotator`, all 15
+    default-enabled Crystal inspections (including `CrystalUnresolvedName`, `CrystalArgumentCount`,
+    `CrystalTypeMismatch`, `CrystalUnusedVariable`, `CrystalShardDependency`), and injected Crystal
+    findings (`injected=true`).
+- **Deterministic outputs in `<report-dir>`** (default `build/reports/diagnostic-audit/<sanitized-name>`):
+  - `report.txt`: metadata header (target path, git revision or `not-a-git-worktree`, plugin version,
+    Crystal version, stdlib path, files audited, counts by severity and category, elapsed ms) and
+    sorted findings (`<path>:<line>:<col>: [<SEVERITY>] [<category>] <message>`).
+  - `diagnostics.tsv`: tab-separated `path`, `line`, `column`, `severity`, `category`, `injected`, `message`.
+  - `diagnostics.json`: structured JSON `{ "metadata": ..., "summary": ..., "diagnostics": [...] }`.
 
 ## Target preparation and trust boundary
 
-- Use a trusted, disposable checkout. Install its locked runtime and
-  development dependencies before starting; dependency installation can run
-  third-party hooks and must not happen for an untrusted target or in an
-  environment exposing unrelated credentials.
-- Git targets must have a `HEAD` revision and a clean worktree. Non-Git
-  directories are rejected unless the caller explicitly sets
-  `ALLOW_NON_GIT_AUDIT_TARGET=1`. Do not modify the target concurrently.
-- Run the external parse preflight before interpreting inspection output:
+- Use a trusted, disposable checkout. Install its locked runtime and development dependencies
+  (`shards install`) before starting; dependency installation can execute third-party hooks and must
+  not happen for an untrusted target or in an environment exposing unrelated credentials.
+- Both Git worktrees and non-Git directories are supported.
+- Run the external parse preflight before interpreting diagnostic output when checking raw parser health:
 
   ```bash
   ./gradlew stdlibParseAudit -PcrystalCorpus=external -PcrystalStdlibRoot=/path/to/project
   ```
 
-  Require zero `PsiErrorElement`, or record an explicit known baseline when
-  zero is not yet achievable.
-- The audit isolates RubyMine config, system, plugins, and logs. It is not an
-  operating-system sandbox: RubyMine, the development plugin, and target code
-  visible to the IDE run with the invoking user's filesystem and network
-  access. The RubyMine license is an intentional credential exception; no
-  unrelated credentials should be available to the process.
-- The script hashes target files outside dot-prefixed directories, omitting `.git`
-  metadata and pruning hidden subtrees at every depth before descent. Individual
-  dotfiles, other ignored files, and visible dependency files remain included.
-  Hidden subtree contents do not participate in target-change detection. It refuses to publish a
-  report if that snapshot changes. Internal symlinks contribute both their
-  link and resolved contents; symlinks that escape the target root or create a
-  directory cycle are rejected. For Git worktrees it additionally checks that
-  `HEAD` remains the recorded revision and the worktree remains clean.
-  This detects persistent changes, not a concurrent transient modification
-  restored before the final snapshot; the target must remain quiescent.
+  Require zero `PsiErrorElement`, or record an explicit known baseline when zero is not yet achievable.
+- File traversal skips symlinks (`VFileProperty.SYMLINK`, preventing cycles on `shards install`
+  `lib/<shard>/lib -> ..` links), skips dot-prefixed directories at every depth, and excludes
+  `<root>/lib/` when a root `shard.yml` is present (mirroring `CrystalInspectionScope` while keeping
+  `lib/` indexed for require/type resolution).
 
 ## Semantics and limits
 
-- Every run indexes the eligible target project files plus the Crystal stdlib from a
-  fresh `$AUDIT_HOME/system` directory. Reusing that directory produced
-  duplicate offline-inspection findings even with a byte-identical plugin, so
-  deterministic reports take precedence over a faster warm-cache run.
-- An ownership marker, current-UID check, mode `0700`, and exclusive lock
-  protect `AUDIT_HOME`; retained report and log trees have group/other access
-  removed. The script rejects symlinked or pre-existing unowned directories,
-  any overlap with the inspected project or plugin repository, and concurrent
-  runs. Inspection output is
-  staged under `$AUDIT_HOME/reports`; after the IDE exits successfully and its
-  log confirms that the expected plugin version loaded, an atomic symlink swap
-  publishes it at `$AUDIT_HOME/out` without hiding the previous report first.
-  Earlier successful run directories remain available under `reports/`; they
-  can contain source paths and diagnostics and should be retained only as long
-  as needed.
-- Inspect Code runs inspections, not raw parser errors: since the
-  `CrystalParseError` inspection exists, `PsiErrorElement` parse failures ARE
-  exported as `CrystalParseError.xml` findings. For pure parse auditing of
-  stdlib files the `CrystalStdlibSourceParseTest` canary remains the tool of
-  choice.
-- Dot-prefixed directories such as `.cache` and `.github` are excluded from project
-  indexing and inspection at every depth, including beneath configured source roots.
-  The exclusion applies across languages. Parse preflight and snapshot traversal
-  also prune hidden subtrees; see [Analysis Directory Scope](analysis-scope.md).
-- Injections in eligible files are in scope of the platform inspection sweep: Crystal
-  inspections can fire inside injected fragments of foreign files (historically observed:
-  `CrystalUnusedVariable` inside `.github/**/*.md` markdown code fences).
-  Treat non-`.cr` files as noise when reading results.
-- `level` attributes in results come from the profile, not from `plugin.xml`
-  registration levels.
+- Gradle's `testIde` task shares `build/idea-sandbox` as a single-instance directory; `diagnosticAudit`,
+  `stdlibParseAudit`, and `runIde` must not run concurrently against the same checkout.
+- `report.txt`, `diagnostics.tsv`, and `diagnostics.json` are deduplicated by
+  `(path, line, column, severity, category, injected, message)` and sorted deterministically.
+- `CrystalUnusedVariable` and `CrystalColonSpacing` / `CrystalSingleQuoteString` / `CrystalEmptyCollection`
+  suppress themselves automatically when Ameba (`>= 1.7.0`) is enabled and resolved, matching live
+  editor behavior; pass `--no-ameba` to audit strictly with built-in inspections.
+- Historical audit logs below predate the replacement of the legacy RubyMine offline `inspect` script
+  and are retained for reference.
 
 ## Findings from the first kemal audit (0.2.8-dev build, 2026-08-31)
 
