@@ -11,6 +11,7 @@
 #   scripts/crystal-inspect-audit.sh <project-dir> [options]
 #
 # Options:
+#   --subdir <relpath>           Audit only files under <relpath> (project root stays indexed)
 #   --output <dir>               Output directory for report.txt, diagnostics.tsv, diagnostics.json
 #   --crystal <path>             Path to the crystal executable
 #   --no-ameba                   Disable Ameba external annotator during the audit
@@ -22,7 +23,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/crystal-inspect-audit.sh <project-dir> [--output <dir>] [--crystal <path>] [--no-ameba] [--include-platform] [--include-parse-inspection] [--fail-on none|error|warning|any]
+Usage: scripts/crystal-inspect-audit.sh <project-dir> [--subdir <relpath>] [--output <dir>] [--crystal <path>] [--no-ameba] [--include-platform] [--include-parse-inspection] [--fail-on none|error|warning|any]
 EOF
 }
 
@@ -54,6 +55,7 @@ EOF
 }
 
 PROJECT_DIR_ARG=""
+SUBDIR_ARG=""
 OUTPUT_DIR_ARG=""
 CRYSTAL_PATH_ARG=""
 AMEBA_ENABLED="true"
@@ -66,6 +68,15 @@ while (( $# > 0 )); do
     -h|--help)
       usage
       exit 0
+      ;;
+    --subdir)
+      if (( $# < 2 )) || [[ -z "$2" ]]; then
+        echo "Missing value for --subdir" >&2
+        usage >&2
+        exit 2
+      fi
+      SUBDIR_ARG="$2"
+      shift 2
       ;;
     --output)
       if (( $# < 2 )) || [[ -z "$2" ]]; then
@@ -148,6 +159,17 @@ if [[ "$PROJECT_DIR" == "/" ]]; then
   exit 2
 fi
 
+if [[ -n "$SUBDIR_ARG" ]]; then
+  if [[ "$SUBDIR_ARG" == /* ]] || [[ "$SUBDIR_ARG" == *".."* ]]; then
+    echo "Invalid --subdir '$SUBDIR_ARG'; must be a relative path inside <project-dir>" >&2
+    exit 2
+  fi
+  if [[ ! -e "$PROJECT_DIR/$SUBDIR_ARG" ]]; then
+    echo "Subdir does not exist under project root: $PROJECT_DIR/$SUBDIR_ARG" >&2
+    exit 2
+  fi
+fi
+
 OUTPUT_DIR=""
 if [[ -n "$OUTPUT_DIR_ARG" ]]; then
   OUTPUT_DIR="$(resolve_abs_path "$OUTPUT_DIR_ARG")"
@@ -185,6 +207,9 @@ GRADLE_ARGS=(
   "-PcrystalAuditIncludeParseInspection=$INCLUDE_PARSE_INSPECTION"
   "-PcrystalAuditFailOn=$FAIL_ON"
 )
+if [[ -n "$SUBDIR_ARG" ]]; then
+  GRADLE_ARGS+=("-PcrystalAuditSubdir=$SUBDIR_ARG")
+fi
 if [[ -n "$CRYSTAL_PATH" ]]; then
   GRADLE_ARGS+=("-PcrystalAuditCrystalPath=$CRYSTAL_PATH")
 fi

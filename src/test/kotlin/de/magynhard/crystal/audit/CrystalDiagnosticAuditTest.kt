@@ -123,6 +123,7 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
         }
 
         val options = AuditOptions(
+            subdir = System.getProperty(SUBDIR_PROPERTY)?.trim().orEmpty(),
             crystalPath = System.getProperty(CRYSTAL_PATH_PROPERTY)?.trim().orEmpty(),
             amebaEnabled = System.getProperty(AMEBA_ENABLED_PROPERTY)?.trim()?.lowercase() != "false",
             includePlatform = System.getProperty(INCLUDE_PLATFORM_PROPERTY)?.trim()?.lowercase() == "true",
@@ -328,6 +329,77 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
             "INFORMATION-level CrystalAnnotator syntax highlighting must be excluded, got: $cleanFindings",
             cleanFindings.isEmpty()
         )
+    }
+
+    fun testRegExpHeredocInjectionDoesNotCollideWithRegExpHighlighter() {
+        CrystalSettings.getInstance(project).state.amebaEnabled = false
+        AmebaBinary.clearCache(project)
+        configureInspectionProfile(project, includePlatform = false, includeParseInspection = false)
+
+        val vf = myFixture.addFileToProject(
+            "audit_regexp_heredoc/match_data_spec.cr",
+            """
+                expected = <<-REGEX
+                  Regex::MatchData("foooo"
+                   first:"f")
+                  REGEX
+                puts expected
+            """.trimIndent() + "\n"
+        ).virtualFile
+
+        // Must complete without throwing IllegalStateException from RegExpHighlighter.<clinit>.
+        val findings = auditVirtualFile(project, "audit_regexp_heredoc/match_data_spec.cr", vf)
+        assertNotNull(findings)
+    }
+
+    fun testImplicitObjectCallWhenPatternDoesNotCrashTypeResolver() {
+        CrystalSettings.getInstance(project).state.amebaEnabled = false
+        AmebaBinary.clearCache(project)
+        configureInspectionProfile(project, includePlatform = false, includeParseInspection = false)
+
+        val vf = myFixture.addFileToProject(
+            "audit_case_implicit/dragonbox_like.cr",
+            """
+                def inspect_num(x : Int32)
+                  case x
+                  when .zero?
+                    y = x + 1
+                    puts y
+                  else
+                    puts x
+                  end
+                end
+            """.trimIndent() + "\n"
+        ).virtualFile
+
+        // Must complete without throwing IllegalArgumentException in CrystalTypeResolution.Known.<init>.
+        val findings = auditVirtualFile(project, "audit_case_implicit/dragonbox_like.cr", vf)
+        assertNotNull(findings)
+    }
+
+    fun testSubdirFilterRestrictsAuditedFiles() {
+        val tempDir = Files.createTempDirectory("crystal-audit-subdir-")
+        try {
+            Files.createDirectories(tempDir.resolve("src/nested"))
+            Files.createDirectories(tempDir.resolve("spec"))
+            Files.writeString(tempDir.resolve("src/a.cr"), "puts 1\n")
+            Files.writeString(tempDir.resolve("src/nested/b.cr"), "puts 2\n")
+            Files.writeString(tempDir.resolve("spec/c_spec.cr"), "puts 3\n")
+            val canonical = tempDir.toRealPath()
+            VfsRootAccess.allowRootAccess(testRootDisposable, canonical.toString())
+            val rootVf = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(canonical))
+
+            val all = collectEligibleFiles(canonical, rootVf, "")
+            assertEquals(listOf("spec/c_spec.cr", "src/a.cr", "src/nested/b.cr"), all.map { it.relativePath })
+
+            val srcOnly = collectEligibleFiles(canonical, rootVf, "src")
+            assertEquals(listOf("src/a.cr", "src/nested/b.cr"), srcOnly.map { it.relativePath })
+
+            val singleFile = collectEligibleFiles(canonical, rootVf, "src/nested/b.cr")
+            assertEquals(listOf("src/nested/b.cr"), singleFile.map { it.relativePath })
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
     }
 
     fun testCapturesCrystalInspections() {
@@ -642,7 +714,7 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
         crystalVersion: String?,
         stdlibPath: String?
     ): AuditReport {
-        val eligibleFiles = collectEligibleFiles(canonicalRoot, rootVf)
+        val eligibleFiles = collectEligibleFiles(canonicalRoot, rootVf, options.subdir)
         val findings = mutableListOf<DiagnosticFinding>()
         val elapsedNanos = measureNanoTime {
             for (targetFile in eligibleFiles) {
@@ -787,7 +859,12 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
             message.startsWith("Unterminated char literal")
     }
 
-    private fun collectEligibleFiles(canonicalRoot: Path, rootVf: VirtualFile): List<AuditTargetFile> {
+    private fun collectEligibleFiles(
+        canonicalRoot: Path,
+        rootVf: VirtualFile,
+        subdir: String = "",
+    ): List<AuditTargetFile> {
+        val normalizedSubdir = normalizeSubdirFilter(canonicalRoot, subdir)
         val hasShardYml = rootVf.findChild("shard.yml")?.let { !it.isDirectory } == true
         val collected = linkedMapOf<String, AuditTargetFile>()
 
@@ -802,13 +879,28 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
                 val ext = file.extension
                 if (ext == "cr" || ext == "ecr" || isRootShardYml) {
                     val rel = canonicalRoot.relativize(Paths.get(file.path)).toString().replace('\\', '/')
-                    collected[rel] = AuditTargetFile(rel, file)
+                    if (normalizedSubdir.isEmpty() || rel == normalizedSubdir || rel.startsWith("$normalizedSubdir/")) {
+                        collected[rel] = AuditTargetFile(rel, file)
+                    }
                 }
             }
         }
 
         visit(rootVf)
         return collected.values.sortedBy { it.relativePath }
+    }
+
+    private fun normalizeSubdirFilter(canonicalRoot: Path, rawSubdir: String): String {
+        val trimmed = rawSubdir.trim().replace('\\', '/').trim('/')
+        if (trimmed.isEmpty() || trimmed == ".") return ""
+        val candidate = canonicalRoot.resolve(trimmed).normalize()
+        require(candidate.startsWith(canonicalRoot)) {
+            "Audit subdir '$rawSubdir' escapes target root '$canonicalRoot'"
+        }
+        require(Files.exists(candidate)) {
+            "Audit subdir does not exist under target root: $candidate"
+        }
+        return canonicalRoot.relativize(candidate).toString().replace('\\', '/')
     }
 
     private fun configureInspectionProfile(
@@ -1121,6 +1213,7 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
     private data class AuditTargetFile(val relativePath: String, val virtualFile: VirtualFile)
 
     private data class AuditOptions(
+        val subdir: String = "",
         val crystalPath: String,
         val amebaEnabled: Boolean,
         val includePlatform: Boolean,
@@ -1173,6 +1266,7 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
     companion object {
         private const val ENABLED_PROPERTY = "crystal.diagnostic.audit.enabled"
         private const val ROOT_PROPERTY = "crystal.diagnostic.audit.root"
+        private const val SUBDIR_PROPERTY = "crystal.diagnostic.audit.subdir"
         private const val REPORT_DIR_PROPERTY = "crystal.diagnostic.audit.reportDir"
         private const val DEFAULT_REPORT_BASE_DIR_PROPERTY = "crystal.diagnostic.audit.defaultReportBaseDir"
         private const val CRYSTAL_PATH_PROPERTY = "crystal.diagnostic.audit.crystalPath"

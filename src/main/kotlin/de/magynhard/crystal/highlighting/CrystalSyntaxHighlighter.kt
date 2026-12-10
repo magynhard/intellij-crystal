@@ -10,6 +10,7 @@ import com.intellij.psi.tree.IElementType
 import de.magynhard.crystal.lexer.CrystalLexerAdapter
 import de.magynhard.crystal.lexer.CrystalTokenTypes
 import de.magynhard.crystal.psi.CrystalTypes
+import org.intellij.lang.regexp.RegExpHighlighter
 
 class CrystalSyntaxHighlighter : SyntaxHighlighterBase() {
 
@@ -43,13 +44,16 @@ class CrystalSyntaxHighlighter : SyntaxHighlighterBase() {
         val TODO_COMMENT = createTextAttributesKey("CRYSTAL_TODO_COMMENT", DefaultLanguageHighlighterColors.NUMBER)
         val HEREDOC_DELIMITER = createTextAttributesKey("CRYSTAL_HEREDOC_DELIMITER", DefaultLanguageHighlighterColors.PARAMETER)
 
-        // Re-use IntelliJ's built-in RegExp colors so regex sub-patterns match RubyMine exactly
-        val REGEXP_CHAR_CLASS = createTextAttributesKey("REGEXP.CHAR_CLASS", DefaultLanguageHighlighterColors.STRING)
-        val REGEXP_ESC_CHARACTER = createTextAttributesKey("REGEXP.ESC_CHARACTER", DefaultLanguageHighlighterColors.VALID_STRING_ESCAPE)
-        val REGEXP_QUANTIFIER = createTextAttributesKey("REGEXP.QUANTIFIER", DefaultLanguageHighlighterColors.NUMBER)
-        val REGEXP_UNION = createTextAttributesKey("REGEXP.UNION", DefaultLanguageHighlighterColors.OPERATION_SIGN)
-        val REGEXP_PARENTHS = createTextAttributesKey("REGEXP.PARENTHS", DefaultLanguageHighlighterColors.PARENTHESES)
-        val REGEXP_META = createTextAttributesKey("REGEXP.META", DefaultLanguageHighlighterColors.KEYWORD)
+        // Trigger RegExpHighlighter.<clinit> via its public META/ESC_CHARACTER
+        // keys before looking up package-private REGEXP.* keys, so we reuse
+        // IntelliJ's exact built-in RegExp colors without registering
+        // conflicting fallback attributes.
+        val REGEXP_META: TextAttributesKey = RegExpHighlighter.META
+        val REGEXP_ESC_CHARACTER: TextAttributesKey = RegExpHighlighter.ESC_CHARACTER
+        val REGEXP_CHAR_CLASS: TextAttributesKey = TextAttributesKey.find("REGEXP.CHAR_CLASS")
+        val REGEXP_QUANTIFIER: TextAttributesKey = TextAttributesKey.find("REGEXP.QUANTIFIER")
+        val REGEXP_UNION: TextAttributesKey = TextAttributesKey.find("REGEXP.UNION")
+        val REGEXP_PARENTHS: TextAttributesKey = TextAttributesKey.find("REGEXP.PARENTHS")
 
         private val KEYWORD_KEYS = arrayOf(KEYWORD)
         private val NUMBER_KEYS = arrayOf(NUMBER)

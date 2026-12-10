@@ -172,6 +172,7 @@ val stdlibParseAudit by intellijPlatformTesting.testIde.registering {
 }
 
 val crystalAuditRoot = providers.gradleProperty("crystalAuditRoot")
+val crystalAuditSubdir = providers.gradleProperty("crystalAuditSubdir")
 val crystalAuditReportDir = providers.gradleProperty("crystalAuditReportDir")
 val crystalAuditCrystalPath = providers.gradleProperty("crystalAuditCrystalPath")
 val crystalAuditAmeba = providers.gradleProperty("crystalAuditAmeba").orElse("true")
@@ -197,6 +198,7 @@ val diagnosticAudit by intellijPlatformTesting.testIde.registering {
         systemProperty("NO_FS_ROOTS_ACCESS_CHECK", "true")
         systemProperty("crystal.diagnostic.audit.enabled", "true")
         systemProperty("crystal.diagnostic.audit.root", crystalAuditRoot.orElse("").get())
+        systemProperty("crystal.diagnostic.audit.subdir", crystalAuditSubdir.orElse("").get())
         systemProperty("crystal.diagnostic.audit.reportDir", crystalAuditReportDir.orElse("").get())
         systemProperty(
             "crystal.diagnostic.audit.defaultReportBaseDir",

@@ -9,6 +9,7 @@ annotator issues, and parse errors in bulk.
 
 ```bash
 scripts/crystal-inspect-audit.sh <project-dir> \
+  [--subdir <relpath>] \
   [--output <dir>] \
   [--crystal <path>] \
   [--no-ameba] \
@@ -21,6 +22,7 @@ Or invoke the underlying Gradle task directly:
 
 ```bash
 ./gradlew diagnosticAudit -PcrystalAuditRoot=/path/to/project \
+  [-PcrystalAuditSubdir=src] \
   [-PcrystalAuditReportDir=/path/to/out] \
   [-PcrystalAuditCrystalPath=/path/to/crystal] \
   [-PcrystalAuditAmeba=true|false] \

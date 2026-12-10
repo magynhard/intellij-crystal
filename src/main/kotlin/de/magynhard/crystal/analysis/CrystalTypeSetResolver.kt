@@ -2529,8 +2529,17 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
      * regexes, unions and macro interpolations) do not provide type evidence.
      */
     private fun matchWhenTypes(whenClause: CrystalWhenClause): List<String>? {
+        val expressions = whenClause.expressionList
+        if (expressions.isEmpty()) return null
+        if (whenClause.assignmentList.isNotEmpty() ||
+            whenClause.multiAssignmentList.isNotEmpty() ||
+            whenClause.macroControlList.isNotEmpty() ||
+            whenClause.node.findChildByType(CrystalTypes.DOT) != null
+        ) {
+            return null
+        }
         val result = mutableListOf<String>()
-        for (pattern in whenClause.expressionList) {
+        for (pattern in expressions) {
             val text = CrystalReceiverExpression.extractExactConstantTypeRoot(pattern) ?: return null
             // Keep the guarded spelling when a macro-generated declaration has
             // no indexed identity. Member lookup must then remain unresolved,
@@ -2538,7 +2547,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             val identity = resolveType(text, whenClause)
             result.add(identity?.qualifiedName ?: text)
         }
-        return result
+        return result.takeIf { it.isNotEmpty() }
     }
 
     private fun flowElement(element: PsiElement, name: String, incoming: VariableState): VariableFlow {
