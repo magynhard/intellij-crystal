@@ -48,4 +48,59 @@ class CrystalTypeCompatibilityTest {
         assertTrue(CrystalTypeCompatibility.isCompatible("SomeUserType", "SomeOtherType"))
         assertTrue(CrystalTypeCompatibility.isCompatible("Array(String)", "SomeHandlerModule"))
     }
+
+    @Test
+    fun hashUnionMatchesOverloadedNamedTupleOrWideHashUnion() {
+        val paramUnion = "NamedTuple | Hash(String, String | Array(String))"
+        assertTrue(CrystalTypeCompatibility.isCompatible("Hash(String, String) | NamedTuple", paramUnion))
+        assertTrue(CrystalTypeCompatibility.isCompatible("Hash(String, String)", paramUnion))
+        assertTrue(CrystalTypeCompatibility.isCompatible("NamedTuple", paramUnion))
+        assertFalse(CrystalTypeCompatibility.isCompatible("Hash(String, Int32) | NamedTuple", paramUnion))
+        assertFalse(CrystalTypeCompatibility.isCompatible("Hash(String, String) | Int32", paramUnion))
+    }
+
+    @Test
+    fun splitTopLevelUnionPreservesNestedGenericUnions() {
+        assertEquals(
+            listOf("NamedTuple", "Hash(String, String | Array(String))"),
+            CrystalTypeCompatibility.splitTopLevelUnion("NamedTuple | Hash(String, String | Array(String))"),
+        )
+        assertEquals(
+            listOf("Hash(String, String | Array(String))"),
+            CrystalTypeCompatibility.splitTopLevelUnion("Hash(String, String | Array(String))"),
+        )
+        assertEquals(
+            listOf("Array(Int32 | String)"),
+            CrystalTypeCompatibility.splitTopLevelUnion("Array(Int32 | String)"),
+        )
+    }
+
+    @Test
+    fun parenthesizedUnionMatchesMembersAndRejectsUnrelated() {
+        assertTrue(CrystalTypeCompatibility.isCompatible("Char", "(Char | String)"))
+        assertTrue(CrystalTypeCompatibility.isCompatible("String", "(Char | String)"))
+        assertFalse(CrystalTypeCompatibility.isCompatible("Int32", "(Char | String)"))
+    }
+
+    @Test
+    fun pointerShorthandMatchesPointerGeneric() {
+        assertTrue(CrystalTypeCompatibility.isCompatible("UInt8*", "Pointer(UInt8)"))
+        assertTrue(CrystalTypeCompatibility.isCompatible("Pointer(UInt8)", "UInt8*"))
+        assertTrue(CrystalTypeCompatibility.isCompatible("UInt8**", "Pointer(Pointer(UInt8))"))
+        assertTrue(CrystalTypeCompatibility.isCompatible("Pointer(Pointer(UInt8))", "UInt8**"))
+        assertFalse(CrystalTypeCompatibility.isCompatible("String", "Int32*"))
+        assertFalse(CrystalTypeCompatibility.isCompatible("Int32*", "String"))
+    }
+
+    @Test
+    fun abstractIntAcceptsUnsignedAndSignedIntegersOnly() {
+        assertTrue(CrystalTypeCompatibility.isCompatible("UInt32", "Int"))
+        assertTrue(CrystalTypeCompatibility.isCompatible("UInt64", "Int"))
+        assertTrue(CrystalTypeCompatibility.isCompatible("Int32", "Int"))
+        assertFalse(CrystalTypeCompatibility.isCompatible("Float64", "Int"))
+    }
+
+    private fun assertEquals(expected: Any?, actual: Any?) {
+        org.junit.Assert.assertEquals(expected, actual)
+    }
 }

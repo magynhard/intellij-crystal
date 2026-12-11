@@ -41,11 +41,10 @@ class CrystalGenericIncludeCompatTest : BasePlatformTestCase() {
 
     /**
      * stdlib array.cr:1265 shape: the splat restriction `*arrays : Array` is
-     * `Array(_)` inside the body, and bare `Array(_)` reaches
-     * `Indexable(Indexable)` through the include chain because the include's
-     * type parameter is substituted by the wildcard. Single-file fixture:
-     * dot-call receiver resolution is require-effective, so the declarations
-     * and the call must share the source.
+     * `Tuple(Array)` inside the body, and `Tuple(*T)` includes `Indexable(T)`,
+     * so `arrays` reaches `Indexable(Indexable)` through the include chain.
+     * Single-file fixture: dot-call receiver resolution is require-effective,
+     * so the declarations and the call must share the source.
      */
     fun testBareGenericArrayArgumentReachesIndexableIndexable() {
         myFixture.configureByText("product.cr", """
@@ -59,7 +58,34 @@ class CrystalGenericIncludeCompatTest : BasePlatformTestCase() {
               include Indexable(T)
             end
 
+            struct Tuple(*T)
+              include Indexable(T)
+            end
+
             def product(*arrays : Array)
+              Indexable.cartesian_product(arrays)
+            end
+        """.trimIndent())
+        val highlights = myFixture.doHighlighting()
+        assertFalse(
+            "A splat *arrays : Array is Tuple(Array) and reaches Indexable(Indexable) through Tuple's include chain",
+            highlights.any { it.description?.contains("Type mismatch") == true },
+        )
+    }
+
+    fun testBareNonSplatGenericArrayArgumentReachesIndexableIndexable() {
+        myFixture.configureByText("product_direct.cr", """
+            abstract struct Indexable(T)
+              def self.cartesian_product(indexables : Indexable(Indexable))
+                indexables
+              end
+            end
+
+            struct Array(T)
+              include Indexable(T)
+            end
+
+            def product_direct(arrays : Array)
               Indexable.cartesian_product(arrays)
             end
         """.trimIndent())

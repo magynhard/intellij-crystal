@@ -11,8 +11,16 @@ internal data class CrystalIndexedAssignmentEvaluation(
     val shortCircuit: Boolean,
 )
 
-internal fun CrystalIndexedAssignment.evaluationComponents(): CrystalIndexedAssignmentEvaluation {
-    val rhs = indexedAssignment ?: nestedAssignment ?: expression
+internal fun CrystalIndexedAssignment.evaluationComponents(): CrystalIndexedAssignmentEvaluation =
+    evaluationComponents(indexedAssignment ?: nestedAssignment ?: expression, postfixModifier)
+
+internal fun CrystalNestedIndexedAssignment.evaluationComponents(): CrystalIndexedAssignmentEvaluation =
+    evaluationComponents(indexedAssignment ?: nestedAssignment ?: expression, postfixModifier = null)
+
+private fun PsiElement.evaluationComponents(
+    rhs: PsiElement?,
+    postfixModifier: CrystalPostfixModifier?,
+): CrystalIndexedAssignmentEvaluation {
     val targetElements = node.getChildren(null)
         .asSequence()
         .map { it.psi }

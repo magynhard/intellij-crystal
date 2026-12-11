@@ -578,8 +578,14 @@ internal object CrystalExactReceiverTypeResolver {
         if (exactReference.typeArgumentsList.size > 1 || exactReference.expressionList.isNotEmpty() ||
             exactReference.typeReferenceList.isNotEmpty()) return null
         val significantChildren = directSignificantChildren(exactReference)
-        if (significantChildren.any { it !is CrystalTypePath && it !is CrystalTypeArguments }) return null
         if (significantChildren.count { it is CrystalTypePath } != 1) return null
+        val hasTrailingStar = significantChildren.lastOrNull()?.node?.elementType == CrystalTypes.STAR &&
+            significantChildren.dropLast(1).all { it is CrystalTypePath || it is CrystalTypeArguments }
+        if (hasTrailingStar) {
+            // Pointer shorthand `T*` (e.g., `UInt8*`, `UC*`, `T*`) resolves to `Pointer`.
+            return resolveTypeIdentity("Pointer", context, session)
+        }
+        if (significantChildren.any { it !is CrystalTypePath && it !is CrystalTypeArguments }) return null
         return resolveTypeIdentity(typePath.text.filterNot(Char::isWhitespace), context, session)
     }
 

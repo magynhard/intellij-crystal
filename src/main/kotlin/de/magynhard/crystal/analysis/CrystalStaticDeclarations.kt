@@ -39,6 +39,10 @@ internal object CrystalStaticDeclarations {
     private val CONSTRUCTOR_HOOK = Key.create<Boolean>("crystal.static.constructor.hook")
     private val PRIMITIVE_NUMERIC_METHODS_KEY =
         Key.create<com.intellij.psi.util.CachedValue<View<CrystalMethodDefinition>>>("crystal.static.primitive.numeric.methods")
+    private val POINTER_METHODS_KEY =
+        Key.create<com.intellij.psi.util.CachedValue<View<CrystalMethodDefinition>>>("crystal.static.pointer.methods")
+    private val RECORD_INITIALIZE_KEY =
+        Key.create<com.intellij.psi.util.CachedValue<View<CrystalMethodDefinition>>>("crystal.static.record.initialize")
     private val TYPE_PATH = Regex("(?:::)?[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*\\??")
     private val ENUM_ACRONYM_BOUNDARY = Regex("([\\p{Lu}\\p{N}]+)([\\p{Lu}][\\p{Ll}])")
     private val ENUM_WORD_BOUNDARY = Regex("([\\p{Ll}\\p{N}])([\\p{Lu}])")
@@ -46,7 +50,9 @@ internal object CrystalStaticDeclarations {
         "Int8", "Int16", "Int32", "Int64", "Int128",
         "UInt8", "UInt16", "UInt32", "UInt64", "UInt128",
     )
+    internal val ABSTRACT_NUMERIC_TYPES = setOf("Int", "Float", "Number")
     internal val PRIMITIVE_NUMERIC_TYPES = PRIMITIVE_INTEGER_TYPES + setOf("Float32", "Float64")
+    internal val PRIMITIVE_NUMERIC_OR_ABSTRACT_TYPES = PRIMITIVE_NUMERIC_TYPES + ABSTRACT_NUMERIC_TYPES
     private val PRIMITIVE_CONVERSION_SIGNATURES = listOf(
         "to_i" to "Int32",
         "to_u" to "UInt32",
@@ -329,17 +335,47 @@ internal object CrystalStaticDeclarations {
         return value.types.singleOrNull()?.name
     }
 
-    /** Macro-generated numeric conversions from stdlib `primitives.cr` (lines 434-458, 492-494). */
+    /** Macro-generated numeric conversions from stdlib `primitives.cr` (lines 434-458, 492-494) and integer `unsafe_*`. */
     fun primitiveNumericMethods(declaration: CrystalNamedElement): List<CrystalMethodDefinition> {
         if (declaration !is CrystalStructDefinition) return emptyList()
         val owner = CrystalPsiUtils.buildQualifiedName(declaration) ?: return emptyList()
-        if (owner !in PRIMITIVE_NUMERIC_TYPES) return emptyList()
+        if (owner !in PRIMITIVE_NUMERIC_OR_ABSTRACT_TYPES) return emptyList()
         return CachedValuesManager.getCachedValue(declaration, PRIMITIVE_NUMERIC_METHODS_KEY) {
             val signatures = buildList {
                 addAll(PRIMITIVE_CONVERSION_SIGNATURES)
-                if (owner in PRIMITIVE_INTEGER_TYPES) add("def unsafe_chr : Char\nend")
+                if (owner in PRIMITIVE_INTEGER_TYPES || owner == "Int") {
+                    add("def unsafe_chr : Char\nend")
+                    add("def unsafe_div(other : Int) : self\nend")
+                    add("def unsafe_mod(other : Int) : self\nend")
+                    add("def unsafe_shl(count : Int) : self\nend")
+                    add("def unsafe_shr(count : Int) : self\nend")
+                }
             }
             val file = parse(declaration, "struct $owner\n${signatures.joinToString("\n")}\nend")
+            val methods = file?.let {
+                PsiTreeUtil.findChildrenOfType(it, CrystalMethodDefinition::class.java).toList()
+            }.orEmpty()
+            CachedValueProvider.Result.create(
+                View(methods, declaration.containingFile),
+                declaration.containingFile,
+            )
+        }.elements
+    }
+
+    /** Compiler-intrinsic `Pointer(T)` value accessors when absent from explicit declarations. */
+    fun pointerMethods(declaration: CrystalNamedElement): List<CrystalMethodDefinition> {
+        if (declaration !is CrystalStructDefinition) return emptyList()
+        if (CrystalPsiUtils.buildQualifiedName(declaration) != "Pointer") return emptyList()
+        return CachedValuesManager.getCachedValue(declaration, POINTER_METHODS_KEY) {
+            val typeParam = PsiTreeUtil.getChildOfType(declaration, CrystalTypeParameters::class.java)
+                ?.let { CrystalTypeText.splitTopLevelCommas(it.text.removeSurrounding("(", ")")) }
+                ?.singleOrNull()
+                ?.takeIf { it.matches(Regex("[A-Z][A-Za-z0-9_]*")) }
+                ?: "T"
+            val file = parse(
+                declaration,
+                "struct Pointer($typeParam)\ndef value : $typeParam\nend\ndef value=(value : $typeParam) : $typeParam\nend\nend",
+            )
             val methods = file?.let {
                 PsiTreeUtil.findChildrenOfType(it, CrystalMethodDefinition::class.java).toList()
             }.orEmpty()
@@ -413,6 +449,62 @@ internal object CrystalStaticDeclarations {
             PsiTreeUtil.findChildOfType(file, CrystalMethodDefinition::class.java)?.also {
                 it.putUserData(ACCESSOR, SmartPointerManager.createPointer(argument))
             }
+        }
+    }
+
+    /**
+     * Synthesizes the `record` macro's generated `def initialize(...)` view for
+     * reopened records that also declare `def self.new` or `def initialize`.
+     * Uses `@name` parameter syntax so Crystal keyword field names (`end : Char`)
+     * parse cleanly while reporting `callSiteName == name`. Returns null when any
+     * field lacks a name or even the `= nil` optionality fallback fails to parse.
+     */
+    fun recordInitialize(recordCall: CrystalMethodCallExpression): CrystalMethodDefinition? =
+        CachedValuesManager.getCachedValue(recordCall, RECORD_INITIALIZE_KEY) {
+            val init = buildRecordInitialize(recordCall)
+            CachedValueProvider.Result.create(
+                View(listOfNotNull(init), recordCall.containingFile),
+                recordCall.containingFile,
+            )
+        }.elements.singleOrNull()
+
+    private fun buildRecordInitialize(call: CrystalMethodCallExpression): CrystalMethodDefinition? {
+        if (!recordIsComplete(call)) return null
+        val owner = CrystalPsiUtils.stubAwareQualifiedName(call) ?: return null
+        val fields = CrystalPsiUtils.recordFieldArguments(call).map { argument ->
+            val field = CrystalPsiUtils.recordFieldInfo(argument)
+            val name = field.name ?: return null
+            field.copy(name = name)
+        }
+        fun renderParams(useNilFallbackDefaults: Boolean): String = fields.joinToString(", ") { field ->
+            buildString {
+                append("@")
+                append(field.name)
+                val typeText = field.typeText?.trim()?.takeIf { it.isNotEmpty() }
+                if (typeText != null) {
+                    append(" : ")
+                    append(typeText)
+                }
+                if (field.hasDefault) {
+                    val defaultText = if (useNilFallbackDefaults) {
+                        "nil"
+                    } else {
+                        field.defaultText?.trim()?.takeIf { it.isNotEmpty() } ?: "nil"
+                    }
+                    append(" = ")
+                    append(defaultText)
+                }
+            }
+        }
+        val file = parse(call, "struct $owner\ndef initialize(${renderParams(useNilFallbackDefaults = false)})\nend\nend")
+            ?: if (fields.any { it.hasDefault }) {
+                parse(call, "struct $owner\ndef initialize(${renderParams(useNilFallbackDefaults = true)})\nend\nend")
+            } else {
+                null
+            }
+            ?: return null
+        return PsiTreeUtil.findChildOfType(file, CrystalMethodDefinition::class.java)?.also {
+            it.putUserData(ACCESSOR, SmartPointerManager.createPointer(call as PsiElement))
         }
     }
 

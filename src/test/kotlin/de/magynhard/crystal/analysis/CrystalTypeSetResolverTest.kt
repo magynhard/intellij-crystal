@@ -1305,6 +1305,75 @@ class CrystalTypeSetResolverTest : BasePlatformTestCase() {
         )
     }
 
+    fun testReopenedRecordWithCustomSelfNewCombinesOverloadsAndSynthesizedRecord() {
+        val file = myFixture.configureByText(
+            "token.cr",
+            """
+                class Object
+                end
+                struct Value < Object
+                end
+                abstract struct Struct < Value
+                end
+                record DelimiterState,
+                  kind : Symbol,
+                  nest : Int32,
+                  end : Char,
+                  open_count : Int32 = 0,
+                  payload
+                struct DelimiterState
+                  def self.new(kind : Symbol, nest : Int32, end_char : Char)
+                    new(kind, nest, end_char, 0, nil)
+                  end
+                end
+            """.trimIndent(),
+        )
+        val resolution = CrystalTypeSetResolver.session(file)
+            .resolveConstructor("DelimiterState", file)
+        assertTrue("Expected Methods resolution, got $resolution", resolution is CrystalConstructorResolution.Methods)
+        val methods = (resolution as CrystalConstructorResolution.Methods).methods
+        assertEquals(2, methods.size)
+        assertTrue(methods.any { it.name == "new" })
+        assertTrue(methods.any { it.name == "initialize" && it.parameterList?.parameterList?.size == 5 })
+    }
+
+    fun testSplatParameterTypedAsTupleAndDoubleSplatNotBareType() {
+        assertTypes(
+            "def write(*args : IO)\n  <caret>args\nend",
+            "Tuple(IO)",
+        )
+        assertTypes(
+            "def write(*args)\n  <caret>args\nend",
+            "Tuple",
+        )
+        val doubleSplat = resolve("def configure(**opts : Int32)\n  <caret>opts\nend")
+        if (doubleSplat is CrystalTypeResolution.Known) {
+            assertFalse(
+                "**opts : Int32 must not resolve as bare Int32",
+                doubleSplat.types.any { it.name == "Int32" },
+            )
+        }
+    }
+
+    fun testChainedAssignmentOnSetterRhsInfersInnerVariableType() {
+        assertTypes(
+            """
+                class ExceptionHandler
+                end
+                class Atomic
+                  def value=(v)
+                    v
+                  end
+                end
+                def run(atomic : Atomic)
+                  atomic.value = ex = ExceptionHandler.new
+                  <caret>ex
+                end
+            """.trimIndent(),
+            "ExceptionHandler",
+        )
+    }
+
     private fun assertUnknown(source: String) {
         assertEquals(CrystalTypeResolution.Unknown, resolve(source))
     }

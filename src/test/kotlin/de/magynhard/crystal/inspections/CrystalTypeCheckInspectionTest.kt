@@ -1343,4 +1343,213 @@ class CrystalTypeCheckInspectionTest : BasePlatformTestCase() {
         """.trimIndent().replace("cfg(*args)", "cfg(*<error descr=\"Type mismatch: expected 'String', got 'Int32'\">args</error>)"))
         myFixture.checkHighlighting()
     }
+
+    // ==================== R1.1 Reopened record + custom self.new ====================
+
+    fun testReopenedRecordWithCustomSelfNewChecksKeywordAndCustomOverloadTypes() {
+        myFixture.configureByText("token.cr", """
+            record DelimiterState,
+              kind : Symbol,
+              nest : Int32,
+              end : Char,
+              open_count : Int32 = 0,
+              payload
+
+            struct DelimiterState
+              def self.new(kind : Symbol, end_char : Char)
+                new(kind, 0, end_char, 0, nil)
+              end
+            end
+
+            DelimiterState.new(:string, '"')
+            DelimiterState.new(:heredoc, 0, '>', 1, "EOF")
+            DelimiterState.new(:string, <error descr="Type mismatch: expected 'Char', got 'String'">"not_a_char"</error>)
+            DelimiterState.new(:heredoc, <error descr="Type mismatch: expected 'Int32', got 'String'">"bad_nest"</error>, '>', 1, "EOF")
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R1.2 Bare `new` in explicit-receiver / static methods ====================
+
+    fun testBareNewInsideExplicitReceiverMethodChecksOwnerConstructorTypes() {
+        myFixture.configureByText("from_json.cr", """
+            class Box(T)
+              def initialize(capacity : Int32)
+              end
+            end
+
+            def Box.from_json
+              new(16)
+              new(<error descr="Type mismatch: expected 'Int32', got 'String'">"sixteen"</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R1.3a LibC::Char* vs String ====================
+
+    fun testLibFunStringToExplicitLibCCharPointerStaysClean() {
+        myFixture.configureByText("builder.cr", """
+            lib LibC
+              alias Char = UInt8
+            end
+            lib LibYAML
+              fun yaml_alias_event_initialize(event : Int32*, anchor : LibC::Char*) : Int32
+            end
+            LibYAML.yaml_alias_event_initialize(nil, "anchor")
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testLibFunStringToStdlibExcludedLibCCharPointerStaysClean() {
+        // Synthetic stdlib is installed in setUp(), modeling stdlib where lib_c/ is excluded from indexing.
+        myFixture.configureByText("builder.cr", """
+            lib LibYAML
+              fun yaml_alias_event_initialize(event : Int32*, anchor : LibC::Char*) : Int32
+            end
+            LibYAML.yaml_alias_event_initialize(nil, "anchor")
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testLibFunStringToLibXNonCharPointerIsReported() {
+        myFixture.configureByText("builder.cr", """
+            lib LibX
+              alias NonChar = Int32
+              fun emit(anchor : LibX::NonChar*) : Int32
+            end
+            LibX.emit(<error descr="Type mismatch: expected 'LibX::NonChar*', got 'String'">"anchor"</error>)
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R1.3b Hash union overload multidispatch ====================
+
+    fun testHashUnionMatchesOverloadedNamedTupleOrWideHashUnion() {
+        myFixture.configureByText("client.cr", """
+            module URI
+              struct Params
+                def self.encode(form : NamedTuple)
+                end
+                def self.encode(form : Hash(String, String | Array(String)))
+                end
+              end
+            end
+
+            def send_form(
+              valid : Hash(String, String) | NamedTuple,
+              invalid : Hash(String, String) | Int32
+            )
+              URI::Params.encode(valid)
+              URI::Params.encode(<error descr="Type mismatch: expected 'Hash(String, String | Array(String))' or 'NamedTuple', got 'Hash(String, String) | Int32'">invalid</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R2.4 Integer unsafe_* with UInt32 / UInt64 args ====================
+
+    fun testIntegerUnsafePrimitivesAcceptUnsignedIntArguments() {
+        myFixture.addFileToProject(
+            "primitives.cr",
+            """
+                {% nums = %w(Int8 Int16 Int32 Int64 Int128 UInt8 UInt16 UInt32 UInt64 UInt128 Float32 Float64) %}
+                {% for num in nums %}
+                  struct {{num.id}}
+                  end
+                {% end %}
+            """.trimIndent(),
+        )
+        myFixture.addFileToProject(
+            "types.cr",
+            """
+                class Object
+                end
+                struct Value < Object
+                end
+                struct Number < Value
+                end
+                struct Int < Number
+                end
+                struct UInt32 < Int
+                end
+                struct UInt64 < Int
+                end
+                struct Int64 < Int
+                end
+            """.trimIndent(),
+        )
+        myFixture.configureByText("fast_float.cr", """
+            require "./primitives"
+            require "./types"
+
+            def shift(a : UInt64, b : UInt32, c : Int64)
+              a.unsafe_div(b)
+              a.unsafe_mod(b)
+              a.unsafe_shl(b)
+              c.unsafe_shr(a)
+              a.unsafe_div(<error descr="Type mismatch: expected 'Int', got 'String'">"bad"</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== Round 3: Parenthesized unions & Pointer shorthand ====================
+
+    fun testParenthesizedUnionParameterAcceptsMembersAndRejectsInt32() {
+        myFixture.configureByText("location.cr", """
+            def f(x : (Char | String))
+            end
+
+            f('a')
+            f("b")
+            f(<error descr="Type mismatch: expected '(Char | String)', got 'Int32'">1</error>)
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testPointerShorthandAndPointerGenericAreBidirectionallyCompatible() {
+        myFixture.configureByText("pointer_compat.cr", """
+            struct UInt8
+            end
+            struct Pointer(T)
+            end
+
+            def take(p : Pointer(UInt8))
+            end
+
+            def take_ptr(p : UInt8*)
+            end
+
+            def check(shorthand : UInt8*, generic : Pointer(UInt8))
+              take(shorthand)
+              take_ptr(generic)
+              take(<error descr="Type mismatch: expected 'Pointer(UInt8)', got 'String'">"bad"</error>)
+              take_ptr(<error descr="Type mismatch: expected 'UInt8*', got 'String'">"bad"</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testPointerArithmeticCompoundAssignmentKeepsPointerType() {
+        myFixture.configureByText("pointer_arith.cr", """
+            struct Int32
+            end
+            struct Pointer(T)
+              def +(offset : Int) : self
+              end
+            end
+
+            def take(p : UC*) forall UC
+            end
+
+            def walk(p : UC*, pend : UC*) forall UC
+              p += 1
+              take(p)
+              p = p + 1
+              take(p)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

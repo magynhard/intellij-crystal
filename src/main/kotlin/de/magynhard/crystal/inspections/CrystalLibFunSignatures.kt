@@ -7,8 +7,11 @@ import com.intellij.psi.util.PsiTreeUtil
 import de.magynhard.crystal.analysis.CrystalRequireGraphService
 import de.magynhard.crystal.analysis.CrystalRequireVisibility
 import de.magynhard.crystal.analysis.CrystalTypeText
+import de.magynhard.crystal.psi.CrystalAliasDefinition
+import de.magynhard.crystal.psi.CrystalFfiTypeResolver
 import de.magynhard.crystal.psi.CrystalFunDefinition
 import de.magynhard.crystal.psi.CrystalLibDefinition
+import de.magynhard.crystal.psi.CrystalLibTypeAlias
 import de.magynhard.crystal.psi.CrystalParameter
 import de.magynhard.crystal.psi.CrystalPsiUtils
 import de.magynhard.crystal.psi.CrystalTypeAliasLib
@@ -16,6 +19,7 @@ import de.magynhard.crystal.psi.CrystalTypePath
 import de.magynhard.crystal.psi.CrystalTypeReference
 import de.magynhard.crystal.psi.CrystalTypes
 import de.magynhard.crystal.psi.parameterNameInfo
+import de.magynhard.crystal.sdk.CrystalStdlibResolver
 import de.magynhard.crystal.stubs.CrystalIndexService
 
 /**
@@ -159,33 +163,42 @@ internal fun pointerPointee(typeText: String): String? {
     return args.single().takeIf { it.isNotEmpty() }
 }
 
+private const val MAX_ALIAS_DEPTH = 8
+
 /**
  * True when [pointee] names `UInt8` directly or through a require-visible
- * alias (`Char` via `alias Char = UInt8`). A lib-local alias in the called
- * `fun`'s own library shadows global same-name aliases (lexical scope), so
- * the owner libs are consulted first; lib bodies use the unstubbed
- * `type_alias_lib` shape, which the global alias index never sees.
+ * alias (`Char` via `alias Char = UInt8`, or `LibC::Char` via `CrystalFfiTypeResolver`
+ * or stdlib `lib_c/` exclusion). A lib-local alias in the called `fun`'s own
+ * library shadows global same-name aliases (lexical scope), so the owner libs
+ * are consulted first; lib bodies use the unstubbed `type_alias_lib` /
+ * `lib_type_alias` shapes, which the global alias index never sees.
  * Qualified spellings (`LibC::Char`) must resolve through the named library;
- * ambiguous targets stay false.
+ * ambiguous or cyclic targets stay false.
  */
 private fun resolvesToUInt8(
     pointee: String,
     context: PsiElement,
     funs: List<CrystalFunDefinition>,
+    depth: Int = 0,
+    visited: MutableSet<String> = mutableSetOf(),
 ): Boolean {
+    if (depth >= MAX_ALIAS_DEPTH) return false
     val clean = pointee.trim()
-    if (clean == "UInt8" || clean == "::UInt8") return true
-    val qualifier = clean.substringBeforeLast("::", "").takeIf { "::" in clean }
-    val simpleName = clean.substringAfterLast("::")
+    val unprefixed = clean.removePrefix("::")
+    if (unprefixed == "UInt8") return true
+    if (unprefixed.isEmpty() || !visited.add(unprefixed)) return false
+    val qualifier = unprefixed.substringBeforeLast("::", "").takeIf { "::" in unprefixed }
+    val simpleName = unprefixed.substringAfterLast("::")
     if (simpleName.isEmpty()) return false
     val ownerLibs = funs.mapNotNull { PsiTreeUtil.getParentOfType(it, CrystalLibDefinition::class.java) }
         .distinct()
     val localTargets = ownerLibs
-        .filter { qualifier == null || CrystalPsiUtils.libOwnerQualifiedName(it) == qualifier.removePrefix("::") }
+        .filter { qualifier == null || CrystalPsiUtils.libOwnerQualifiedName(it) == qualifier }
         .flatMap { libLocalAliasTargets(it, simpleName) }
         .distinct()
     if (localTargets.isNotEmpty()) {
-        return localTargets.size == 1 && localTargets.single() == "UInt8"
+        return localTargets.size == 1 &&
+            resolvesToUInt8(localTargets.single(), context, funs, depth + 1, visited)
     }
     return try {
         val project = context.project
@@ -194,6 +207,20 @@ private fun resolvesToUInt8(
         if (service.isProgramLessInjection(context)) return false
         val sources = service.effectiveSources(context).takeIf { it.files.isNotEmpty() }
             ?: return false
+        val ffiResolved = CrystalFfiTypeResolver.resolve(clean, context, sources)
+        if (!ffiResolved.isNullOrEmpty()) {
+            val targets = ffiResolved.mapNotNull { element ->
+                val targetText = when (element) {
+                    is CrystalTypeAliasLib -> element.typeReference.text.trim()
+                    is CrystalLibTypeAlias -> element.typeReference.text.trim()
+                    is CrystalAliasDefinition -> element.typeReference?.text?.trim()
+                    else -> return false
+                } ?: return false
+                targetText to element
+            }.distinctBy { it.first }
+            return targets.size == 1 &&
+                resolvesToUInt8(targets.single().first, targets.single().second, emptyList(), depth + 1, visited)
+        }
         val targets = CrystalIndexService.findAliases(simpleName, project, scope)
             .filter { alias ->
                 val aliasName = alias.name ?: return@filter false
@@ -201,32 +228,50 @@ private fun resolvesToUInt8(
                     return@filter false
                 }
                 if (qualifier != null &&
-                    CrystalPsiUtils.libOwnerQualifiedName(alias) != qualifier.removePrefix("::")
+                    CrystalPsiUtils.libOwnerQualifiedName(alias) != qualifier &&
+                    CrystalPsiUtils.buildQualifiedName(alias) != unprefixed
                 ) {
                     return@filter false
                 }
                 true
             }
-            .mapNotNull { it.typeReference?.text?.trim()?.removePrefix("::") }
-            .distinct()
-        targets.size == 1 && targets.single() == "UInt8"
+            .mapNotNull { alias -> alias.typeReference?.text?.trim()?.let { it to alias } }
+            .distinctBy { it.first }
+        if (targets.isNotEmpty()) {
+            return targets.size == 1 &&
+                resolvesToUInt8(targets.single().first, targets.single().second, emptyList(), depth + 1, visited)
+        }
+        if (unprefixed == "LibC::Char" && CrystalStdlibResolver.cachedStdlibPath(project) != null) {
+            return true
+        }
+        false
     } catch (_: Throwable) {
         false
     }
 }
 
 /**
- * Targets of `alias <name> = <target>` declarations directly owned by [lib]
- * (the `type_alias_lib` shape has no stub, so the global alias index cannot
- * serve them). Nested libraries re-anchor the search to themselves and are
- * excluded here.
+ * Targets of `alias <name> = <target>` / `type <name> = <target>` declarations
+ * directly owned by [lib] (lib-local alias shapes have no stub, so the global
+ * alias index cannot serve them). Nested libraries re-anchor the search to
+ * themselves and are excluded here.
  */
-private fun libLocalAliasTargets(lib: CrystalLibDefinition, name: String): List<String> =
-    PsiTreeUtil.findChildrenOfType(lib, CrystalTypeAliasLib::class.java)
+private fun libLocalAliasTargets(lib: CrystalLibDefinition, name: String): List<String> {
+    val typeAliases = PsiTreeUtil.findChildrenOfType(lib, CrystalTypeAliasLib::class.java)
         .filter { PsiTreeUtil.getParentOfType(it, CrystalLibDefinition::class.java) == lib }
         .filter { decl ->
             decl.node.getChildren(null).any { leaf ->
                 leaf.elementType == CrystalTypes.CONSTANT && leaf.text == name
             }
         }
-        .map { it.typeReference.text.trim().removePrefix("::") }
+        .map { it.typeReference.text.trim() }
+    val libTypeAliases = PsiTreeUtil.findChildrenOfType(lib, CrystalLibTypeAlias::class.java)
+        .filter { PsiTreeUtil.getParentOfType(it, CrystalLibDefinition::class.java) == lib }
+        .filter { decl ->
+            decl.node.getChildren(null).any { leaf ->
+                leaf.elementType == CrystalTypes.CONSTANT && leaf.text == name
+            }
+        }
+        .map { it.typeReference.text.trim() }
+    return typeAliases + libTypeAliases
+}

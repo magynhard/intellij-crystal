@@ -27,6 +27,14 @@ object CrystalTypeCompatibility {
         "Comparable", "Proc"
     )
 
+    /** Concrete generic container/value bases that cannot be inherited by builtins or each other. */
+    private val CONCRETE_GENERIC_BASES = setOf(
+        "Array", "Hash", "Set", "Tuple", "NamedTuple", "Range", "Pointer",
+        "Slice", "StaticArray", "Proc"
+    )
+
+    private val KNOWN_CONCRETE_TYPES = KNOWN_BUILTINS + CONCRETE_GENERIC_BASES
+
     /** All numeric types (integers + floats). */
     private val NUMERIC_TYPES = setOf(
         "Int8", "Int16", "Int32", "Int64", "Int128",
@@ -67,24 +75,30 @@ object CrystalTypeCompatibility {
      * @return true if compatible, false if definite mismatch
      */
     fun isCompatible(argType: String, paramType: String, isUnsuffixedNumericLiteral: Boolean = false): Boolean {
+        val normalizedArg = normalizePointerShorthand(unwrapOuterParens(argType.trim()))
+        val argMembers = splitTopLevelUnion(normalizedArg)
+        if (argMembers.size > 1) {
+            return argMembers.all { isCompatible(it, paramType, isUnsuffixedNumericLiteral) }
+        }
+
         val normalizedParam = normalizeType(paramType)
 
         // Unresolved generic wildcard (CrystalGenericIncludeCompat models a bare
         // generic restriction `X` as its instantiation with `_` type arguments):
         // an unrestricted element accepts anything and vice versa. "_" never
         // appears in crystal source, so this cannot mask a written type.
-        if (argType == de.magynhard.crystal.analysis.CrystalGenericIncludeCompat.WILDCARD_ARG ||
+        if (normalizedArg == de.magynhard.crystal.analysis.CrystalGenericIncludeCompat.WILDCARD_ARG ||
             normalizedParam == de.magynhard.crystal.analysis.CrystalGenericIncludeCompat.WILDCARD_ARG
         ) return true
 
         // NamedTuple inference vs {k: T, ...} parameter notation (both directions):
         // crystal named tuple types are structural — same key set, compatible value types.
-        val argIsNamedTuple = argType.startsWith("NamedTuple(")
+        val argIsNamedTuple = normalizedArg.startsWith("NamedTuple(")
         val paramIsNamedTuple = normalizedParam.startsWith("NamedTuple(")
-        val argIsBraceTuple = argType.trimStart().startsWith("{") && argType.contains(":")
+        val argIsBraceTuple = normalizedArg.trimStart().startsWith("{") && normalizedArg.contains(":")
         val paramIsBraceTuple = normalizedParam.startsWith("{") && normalizedParam.contains(":")
         if ((argIsNamedTuple && paramIsBraceTuple) || (argIsBraceTuple && paramIsNamedTuple)) {
-            val argEntries = parseTupleEntries(argType)
+            val argEntries = parseTupleEntries(normalizedArg)
             val paramEntries = parseTupleEntries(normalizedParam)
             if (argEntries != null && paramEntries != null && argEntries.keys == paramEntries.keys) {
                 val allValuesCompatible = argEntries.all { (key, argEntry) ->
@@ -97,21 +111,21 @@ object CrystalTypeCompatibility {
         }
 
         // Exact match
-        if (argType == normalizedParam) return true
+        if (normalizedArg == normalizedParam) return true
+
+        // Handle union types: "Type1 | Type2 | ..." (top-level only, keeping generics intact)
+        val paramMembers = splitTopLevelUnion(normalizedParam)
+        if (paramMembers.size > 1) {
+            return paramMembers.any { isCompatible(normalizedArg, it, isUnsuffixedNumericLiteral) }
+        }
 
         // Handle nilable types: "Type?" is sugar for "Type | Nil"
         if (normalizedParam.endsWith("?")) {
             val baseType = normalizedParam.dropLast(1).trim()
-            if (argType == "Nil") return true
-            if (argType == baseType) return true
+            if (normalizedArg == "Nil") return true
+            if (normalizedArg == baseType) return true
             // Recurse for autocast check against the base type
-            return isCompatible(argType, baseType, isUnsuffixedNumericLiteral)
-        }
-
-        // Handle union types: "Type1 | Type2 | ..."
-        if (normalizedParam.contains("|")) {
-            val members = normalizedParam.split("|").map { it.trim() }
-            return members.any { isCompatible(argType, it, isUnsuffixedNumericLiteral) }
+            return isCompatible(normalizedArg, baseType, isUnsuffixedNumericLiteral)
         }
 
         // Unsuffixed numeric literals autocast to ANY numeric type
@@ -120,22 +134,22 @@ object CrystalTypeCompatibility {
         }
 
         // Suffixed numeric autocast (lossless widening)
-        if (argType in NUMERIC_TYPES && normalizedParam in NUMERIC_TYPES) {
-            val targets = NUMERIC_AUTOCAST[argType]
+        if (normalizedArg in NUMERIC_TYPES && normalizedParam in NUMERIC_TYPES) {
+            val targets = NUMERIC_AUTOCAST[normalizedArg]
             if (targets != null && normalizedParam in targets) return true
         }
 
         // Handle generic types: "Array(Int32)", "Hash(String, Int32)", etc.
-        if (normalizedParam.contains("(") && argType.contains("(")) {
+        if (normalizedParam.contains("(") && normalizedArg.contains("(")) {
             // Compare the simple base names: a generic instance written inside
             // its own class (`Node(K, V)`) and the resolved qualified identity
             // (`Kemal::LRUCache::Node(K, V)`) name the same type.
             val paramBase = normalizedParam.substringBefore("(").trim().substringAfterLast("::")
-            val argBase = argType.substringBefore("(").trim().substringAfterLast("::")
+            val argBase = normalizedArg.substringBefore("(").trim().substringAfterLast("::")
             if (paramBase != argBase) return false
             // Same base generic — compare inner types
             val paramInner = extractGenericTypeArgs(normalizedParam)
-            val argInner = extractGenericTypeArgs(argType)
+            val argInner = extractGenericTypeArgs(normalizedArg)
             if (paramInner.size != argInner.size) return false
             return paramInner.zip(argInner).all { (p, a) -> isCompatible(a, p, isUnsuffixedNumericLiteral) }
         }
@@ -148,30 +162,30 @@ object CrystalTypeCompatibility {
         // Named-tuple forms keep the definite verdict: their comparison is
         // structural (same keys, compatible values), so a failed structural
         // match is definite, not unknown.
-        if (argType.contains("(") && !normalizedParam.contains("(")) {
+        if (normalizedArg.contains("(") && !normalizedParam.contains("(")) {
+            if (!paramIsBraceTuple && normalizedParam == normalizedArg.substringBefore("(").trim()) return true
             if (argIsNamedTuple || paramIsBraceTuple) return false
-            if (normalizedParam == argType.substringBefore("(").trim()) return true
             if (normalizedParam in KNOWN_BUILTINS) return false
             if (normalizedParam in KNOWN_GENERIC_BASES) return false
             return true
         }
-        if (normalizedParam.contains("(") && !argType.contains("(")) {
+        if (normalizedParam.contains("(") && !normalizedArg.contains("(")) {
             if (argIsNamedTuple || paramIsBraceTuple) return false
-            if (argType in KNOWN_BUILTINS) return false
-            if (argType in KNOWN_GENERIC_BASES) {
-                return argType == normalizedParam.substringBefore("(").trim()
+            if (normalizedArg in KNOWN_BUILTINS) return false
+            if (normalizedArg in KNOWN_GENERIC_BASES) {
+                return normalizedArg == normalizedParam.substringBefore("(").trim()
             }
             return true
         }
 
-        // If the parameter type is NOT a known builtin, we can't be sure it's incompatible
-        // (it could be a superclass, an alias, a generic, etc.)
-        if (normalizedParam !in KNOWN_BUILTINS) return true
+        // If the parameter type is NOT a known concrete type, we can't be sure it's incompatible
+        // (it could be a superclass, an alias, a generic module like Enumerable, etc.)
+        if (normalizedParam !in KNOWN_CONCRETE_TYPES) return true
 
-        // If the argument type is NOT a known builtin, we also can't be sure
-        if (argType !in KNOWN_BUILTINS) return true
+        // If the argument type is NOT a known concrete type, we also can't be sure
+        if (normalizedArg !in KNOWN_CONCRETE_TYPES) return true
 
-        // Both are known builtins and we didn't find a match → incompatible
+        // Both are known concrete types and we didn't find a match → incompatible
         return false
     }
 
@@ -182,15 +196,99 @@ object CrystalTypeCompatibility {
      * Crystal shorthand type aliases that expand to union types.
      */
     private val TYPE_ALIASES = mapOf(
-        "Int" to "Int8 | Int16 | Int32 | Int64 | Int128",
+        "Int" to "Int8 | Int16 | Int32 | Int64 | Int128 | UInt8 | UInt16 | UInt32 | UInt64 | UInt128",
         "UInt" to "UInt8 | UInt16 | UInt32 | UInt64 | UInt128",
         "Float" to "Float32 | Float64",
         "Number" to "Int8 | Int16 | Int32 | Int64 | Int128 | UInt8 | UInt16 | UInt32 | UInt64 | UInt128 | Float32 | Float64"
     )
 
+    /** Splits a union type on top-level `|` only, unwrapping outer parens while keeping `()[]{}`-nested unions intact. */
+    fun splitTopLevelUnion(typeText: String): List<String> {
+        val unwrapped = unwrapOuterParens(typeText.trim())
+        if (unwrapped.isEmpty()) return emptyList()
+        if (!unwrapped.contains("|")) return listOf(unwrapped)
+        val members = mutableListOf<String>()
+        var depth = 0
+        var start = 0
+        for (index in unwrapped.indices) {
+            when (unwrapped[index]) {
+                '(', '[', '{' -> depth++
+                ')', ']', '}' -> if (depth > 0) depth--
+                '|' -> if (depth == 0) {
+                    val slice = unwrapped.substring(start, index)
+                    if (slice != unwrapped) {
+                        members.addAll(splitTopLevelUnion(slice))
+                    } else if (slice.isNotEmpty()) {
+                        members.add(slice)
+                    }
+                    start = index + 1
+                }
+            }
+        }
+        if (start == 0) return listOf(unwrapped)
+        val tail = unwrapped.substring(start)
+        if (tail != unwrapped) {
+            members.addAll(splitTopLevelUnion(tail))
+        } else if (tail.isNotEmpty()) {
+            members.add(tail)
+        }
+        return members.filter { it.isNotEmpty() }
+    }
+
+    private fun unwrapOuterParens(typeText: String): String {
+        var current = typeText
+        while (current.startsWith('(') && current.endsWith(')')) {
+            var depth = 0
+            var complete = true
+            for (index in current.indices) {
+                when (current[index]) {
+                    '(', '[', '{' -> depth++
+                    ')', ']', '}' -> depth--
+                }
+                if (depth == 0 && index != current.lastIndex) {
+                    complete = false
+                    break
+                }
+            }
+            if (!complete || depth != 0) break
+            current = current.substring(1, current.lastIndex).trim()
+        }
+        return current
+    }
+
     private fun normalizeType(type: String): String {
-        val trimmed = type.trim()
-        return TYPE_ALIASES[trimmed] ?: trimmed
+        val normalized = normalizePointerShorthand(type)
+        return TYPE_ALIASES[normalized] ?: normalized
+    }
+
+    private fun normalizePointerShorthand(typeText: String): String {
+        var current = unwrapOuterParens(typeText.trim())
+        if (current.isEmpty() || containsTopLevelArrow(current) || current.all { it == '*' }) return current
+        var pointerDepth = 0
+        while (current.endsWith("*") && !containsTopLevelArrow(current)) {
+            val stem = unwrapOuterParens(current.dropLast(1).trim())
+            if (stem.isEmpty() || stem.all { it == '*' }) break
+            pointerDepth++
+            current = stem
+        }
+        if (pointerDepth == 0) return current
+        var wrapped = current
+        repeat(pointerDepth) {
+            wrapped = "Pointer($wrapped)"
+        }
+        return wrapped
+    }
+
+    private fun containsTopLevelArrow(typeText: String): Boolean {
+        var depth = 0
+        for (index in typeText.indices) {
+            when (typeText[index]) {
+                '(', '[', '{' -> depth++
+                ')', ']', '}' -> if (depth > 0) depth--
+                '-' -> if (depth == 0 && typeText.getOrNull(index + 1) == '>') return true
+            }
+        }
+        return false
     }
 
     /**

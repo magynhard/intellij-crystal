@@ -83,7 +83,11 @@ internal class CrystalMethodHierarchy(
             val typeMetadata = metadata(exposure.type, exposure.declarationMode, includeModuleEdges)
             val exposedMethods = findExactMethods(exposure.type)
                 .filter { CrystalPsiUtils.isSelfMethod(it) == (exposure.declarationMode == CrystalReceiverMode.STATIC) }
-                .filter { it.macroInterpolation == null && it.name !in typeMetadata.uncertainMethodNames }
+                .filter {
+                    it.macroInterpolation == null &&
+                        it.name !in typeMetadata.uncertainMethodNames &&
+                        !(typeMetadata.hasRecordMacroUncertainty && it.name in RECORD_UNCERTAIN_METHODS)
+                }
             val signatures = exposedMethods.groupBy(::canonicalSignature)
             // Lenient mode (incomplete hierarchy — macro-generated members in
             // stdlib types like Number): offer every explicitly written method;
@@ -124,16 +128,49 @@ internal class CrystalMethodHierarchy(
         methodName: String,
         actualSelf: Boolean? = null,
         includeModuleEdges: Boolean = true
+    ): CrystalMethodCollection = collectNamedMethodsInternal(
+        receiverType,
+        mode,
+        methodName,
+        actualSelf,
+        includeModuleEdges,
+        ignoreRecordUncertainty = false,
+    )
+
+    /**
+     * Collects explicit `def initialize` declarations for constructor resolution
+     * without letting a `record` macro's own `initialize` synthesis block lookup.
+     */
+    fun collectConstructorInitializers(receiverType: CrystalTypeIdentity): CrystalMethodCollection =
+        collectNamedMethodsInternal(
+            receiverType,
+            CrystalReceiverMode.INSTANCE,
+            "initialize",
+            actualSelf = false,
+            includeModuleEdges = true,
+            ignoreRecordUncertainty = true,
+        )
+
+    private fun collectNamedMethodsInternal(
+        receiverType: CrystalTypeIdentity,
+        mode: CrystalReceiverMode,
+        methodName: String,
+        actualSelf: Boolean?,
+        includeModuleEdges: Boolean,
+        ignoreRecordUncertainty: Boolean,
     ): CrystalMethodCollection = namedCollections.getOrPut(
-        NamedCollectionKey(receiverType, mode, methodName, actualSelf, includeModuleEdges)
+        NamedCollectionKey(receiverType, mode, methodName, actualSelf, includeModuleEdges, ignoreRecordUncertainty)
     ) {
         val hierarchy = collectHierarchy(receiverType, mode, includeModuleEdges)
         if (!hierarchy.complete) return@getOrPut CrystalMethodCollection(emptyList(), false)
         val result = mutableListOf<CrystalMethodDefinition>()
         val seen = mutableSetOf<String>()
+        var ownBodyUncertainty = false
         for (exposure in hierarchy.exposures) {
             val typeMetadata = metadata(exposure.type, exposure.declarationMode, includeModuleEdges)
-            if (methodName in typeMetadata.uncertainMethodNames) {
+            if (methodName in typeMetadata.uncertainMethodNames ||
+                (!ignoreRecordUncertainty && typeMetadata.hasRecordMacroUncertainty && methodName in RECORD_UNCERTAIN_METHODS)
+            ) {
                 return@getOrPut CrystalMethodCollection(emptyList(), false)
             }
             val candidates = findExactMethods(exposure.type).filter { method ->
@@ -141,14 +178,18 @@ internal class CrystalMethodHierarchy(
                     CrystalPsiUtils.isSelfMethod(method) == (exposure.declarationMode == CrystalReceiverMode.STATIC) &&
                     (actualSelf == null || CrystalPsiUtils.isSelfMethod(method) == actualSelf)
             }
+            if (candidates.isEmpty() && exposure.depth == 0 && typeMetadata.hasOwnBodyMacroUncertainty) {
+                ownBodyUncertainty = true
+            }
             // Macro-generated method names (def {{...}}) make a type's member set
             // uncertain — but only for names that are NOT explicitly defined. A
             // textually written `def self.new` is real regardless of what the type's
             // {% for %} loops additionally generate (stdlib http/client.cr).
             // A fixed inherited prefix (`to_{{name}}`) cannot add overloads
             // to an already proven nearer method with a different name.
-            if (candidates.isEmpty() && typeMetadata.macroMethodPrefixes.isNotEmpty() &&
-                (result.isEmpty() || typeMetadata.macroMethodPrefixes.any(methodName::startsWith))) {
+            val hasRecordUncertainty = !ignoreRecordUncertainty && typeMetadata.hasRecordMacroUncertainty
+            if (candidates.isEmpty() && (typeMetadata.macroMethodPrefixes.isNotEmpty() || hasRecordUncertainty) &&
+                (result.isEmpty() || hasRecordUncertainty || typeMetadata.macroMethodPrefixes.any(methodName::startsWith))) {
                 return@getOrPut CrystalMethodCollection(emptyList(), false)
             }
             if (candidates.groupBy(::canonicalSignature).values.any { group ->
@@ -157,6 +198,9 @@ internal class CrystalMethodHierarchy(
                 return@getOrPut CrystalMethodCollection(emptyList(), false)
             }
             candidates.forEach { if (seen.add(canonicalSignature(it))) result.add(it) }
+        }
+        if (result.isEmpty() && ownBodyUncertainty) {
+            return@getOrPut CrystalMethodCollection(emptyList(), false)
         }
         CrystalMethodCollection(result, true)
     }
@@ -387,14 +431,9 @@ internal class CrystalMethodHierarchy(
         val superclasses = mutableListOf<CrystalTypeIdentity>()
         val uncertainMethodNames = mutableSetOf<String>()
         val edgeFiles = mutableSetOf<String>()
-        if (records.isNotEmpty() && mode == CrystalReceiverMode.INSTANCE) {
-            // The record macro generates these in addition to its field readers.
-            // Their argument/result semantics are not represented by reader views.
-            uncertainMethodNames.addAll(listOf("initialize", "copy_with", "clone"))
-        }
-        // Reader views do not certify the record macro's entire generated API.
+        val hasRecordMacroUncertainty = records.isNotEmpty() && mode == CrystalReceiverMode.INSTANCE
         val macroMethodPrefixes = mutableSetOf<String>()
-        if (mode == CrystalReceiverMode.INSTANCE && records.isNotEmpty()) macroMethodPrefixes.add("")
+        var hasOwnBodyMacroUncertainty = false
         var complete = (exactDeclarations.isNotEmpty() || records.isNotEmpty()) &&
             records.size <= 1 && records.all(CrystalStaticDeclarations::recordIsComplete)
 
@@ -466,6 +505,9 @@ internal class CrystalMethodHierarchy(
                         }
                     }
                 }
+                if (body is CrystalClassBody && !hasOwnBodyMacroUncertainty) {
+                    hasOwnBodyMacroUncertainty = hasDefGeneratingBodyMacroCall(body, type, mode)
+                }
             }
             val superclass = when (declaration) {
                 is CrystalClassDefinition -> declaration.superclassClause?.typeReference
@@ -519,8 +561,84 @@ internal class CrystalMethodHierarchy(
             distinctSuperclasses.singleOrNull(),
             complete,
             uncertainMethodNames,
-            macroMethodPrefixes
+            macroMethodPrefixes,
+            hasRecordMacroUncertainty,
+            hasOwnBodyMacroUncertainty,
         )
+    }
+
+    private fun hasDefGeneratingBodyMacroCall(
+        body: CrystalClassBody,
+        ownerType: CrystalTypeIdentity,
+        mode: CrystalReceiverMode,
+    ): Boolean {
+        val bodyCalls = directBodyMacroCalls(body)
+        if (bodyCalls.isEmpty()) return false
+        val sources = CrystalRequireGraphService.getInstance(context.project).effectiveSources(context)
+        if (sources.files.isEmpty()) return false
+        for (call in bodyCalls) {
+            if (CrystalAccessorCoupling.isAccessorMacroCall(call)) continue
+            if (call is CrystalMethodCallExpression && CrystalPsiUtils.recordName(call) != null) continue
+            val callName = call.node.getChildren(null).firstOrNull {
+                it.elementType == CrystalTypes.IDENTIFIER || it.elementType == CrystalTypes.CONSTANT
+            }?.text ?: continue
+            if (callName in FIXED_SURFACE_BODY_MACROS) continue
+            val macros = CrystalIndexService.findMacros(
+                callName, context.project, GlobalSearchScope.allScope(context.project),
+            ).filter { macro ->
+                CrystalRequireVisibility.isVisible(macro, sources) &&
+                    macroVisibleToType(macro, ownerType.qualifiedName)
+            }
+            if (macros.any { macro ->
+                    macro.macroBody?.text?.let { macroBodyGeneratesDef(it, mode) } == true
+                }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun directBodyMacroCalls(classBody: CrystalClassBody): List<PsiElement> {
+        val calls = mutableListOf<PsiElement>()
+        fun collect(element: PsiElement) {
+            when (element) {
+                is CrystalMethodCallExpression, is CrystalBareMethodCallExpression -> calls.add(element)
+                is CrystalVisibilityModifier, is CrystalStatement, is CrystalExpressionStatement, is CrystalExpression ->
+                    element.children.forEach(::collect)
+            }
+        }
+        classBody.children.forEach(::collect)
+        return calls
+    }
+
+    private fun macroVisibleToType(macro: CrystalMacroDefinition, typeQualifiedName: String): Boolean {
+        val owner = CrystalPsiUtils.getEnclosingType(macro)?.let(CrystalPsiUtils::buildQualifiedName)
+            ?: return true
+        return typeQualifiedName == owner || typeQualifiedName.startsWith("$owner::")
+    }
+
+    private fun macroBodyGeneratesDef(bodyText: String, mode: CrystalReceiverMode): Boolean {
+        val interpolatedDef = if (mode == CrystalReceiverMode.STATIC) {
+            INTERPOLATED_STATIC_DEF_REGEX
+        } else {
+            INTERPOLATED_INSTANCE_DEF_REGEX
+        }
+        if (interpolatedDef.containsMatchIn(bodyText)) return true
+        var controlDepth = 0
+        for (match in MACRO_DEF_SCAN_REGEX.findAll(bodyText)) {
+            val text = match.value
+            if (text.startsWith("{%")) {
+                val keyword = text.removePrefix("{%").removeSuffix("%}").trim().takeWhile { !it.isWhitespace() }
+                when (keyword) {
+                    "end" -> if (controlDepth > 0) controlDepth--
+                    "if", "unless", "for", "case", "begin" -> controlDepth++
+                }
+            } else if (controlDepth > 0) {
+                val isStaticDef = match.groupValues[1] == "self."
+                if (isStaticDef == (mode == CrystalReceiverMode.STATIC)) return true
+            }
+        }
+        return false
     }
 
     /** Empty means unrestricted; only prove simple written instance/self prefixes. */
@@ -723,7 +841,8 @@ internal class CrystalMethodHierarchy(
         val mode: CrystalReceiverMode,
         val methodName: String,
         val actualSelf: Boolean?,
-        val includeModuleEdges: Boolean
+        val includeModuleEdges: Boolean,
+        val ignoreRecordUncertainty: Boolean,
     )
     private data class MetadataKey(
         val type: CrystalTypeIdentity,
@@ -741,10 +860,22 @@ internal class CrystalMethodHierarchy(
         val superclass: CrystalTypeIdentity?,
         val complete: Boolean,
         val uncertainMethodNames: Set<String>,
-        val macroMethodPrefixes: Set<String>
+        val macroMethodPrefixes: Set<String>,
+        val hasRecordMacroUncertainty: Boolean,
+        val hasOwnBodyMacroUncertainty: Boolean,
     )
     private data class HierarchyCollection(val exposures: List<TypeExposure>, val complete: Boolean)
 }
+
+private val RECORD_UNCERTAIN_METHODS = setOf("initialize", "copy_with", "clone")
+
+private val FIXED_SURFACE_BODY_MACROS = setOf("def_equals", "def_hash", "def_equals_and_hash", "def_clone")
+
+private val INTERPOLATED_INSTANCE_DEF_REGEX = Regex("(?:^|\\n)\\s*(?:(?:private|protected)\\s+)?def\\s+(?!self\\.)[^\\n]*\\{\\{")
+
+private val INTERPOLATED_STATIC_DEF_REGEX = Regex("(?:^|\\n)\\s*(?:(?:private|protected)\\s+)?def\\s+self\\.[^\\n]*\\{\\{")
+
+private val MACRO_DEF_SCAN_REGEX = Regex("\\{%[\\s\\S]*?%\\}|(?:^|\\n)\\s*(?:(?:private|protected)\\s+)?def\\s+(self\\.)?")
 
 private val IMPLICIT_PRIMITIVE_SUPERCLASSES = mapOf(
     "Int8" to "Int",

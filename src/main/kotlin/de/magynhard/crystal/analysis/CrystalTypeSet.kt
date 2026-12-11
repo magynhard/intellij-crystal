@@ -54,8 +54,8 @@ internal fun parseTypeSet(typeText: String): CrystalTypeResolution {
     var start = 0
     text.forEachIndexed { index, character ->
         when (character) {
-            '(' -> depth++
-            ')' -> if (depth > 0) depth--
+            '(', '[', '{' -> depth++
+            ')', ']', '}' -> if (depth > 0) depth--
             '|' -> if (depth == 0) {
                 parts.add(text.substring(start, index))
                 start = index + 1
@@ -64,26 +64,46 @@ internal fun parseTypeSet(typeText: String): CrystalTypeResolution {
     }
     parts.add(text.substring(start))
     val results = parts.map { part ->
-        val unwrapped = normalizeNilable(unwrapTypeGrouping(part.trim()))
+        val unwrapped = normalizeTypeShorthands(unwrapTypeGrouping(part.trim()))
         if (unwrapped.containsTopLevelUnion()) parseTypeSet(unwrapped) else knownType(unwrapped)
     }
     return mergeKnown(results)
 }
 
 /**
- * Crystal's nilable shorthand `T?` is sugar for `T | Nil`. The resolver models
- * unions explicitly (guard narrowing refines reads in branches, but the
- * declared type itself stays a union), so a nilable annotation must be
- * expanded here: otherwise `Array(String)?` stays a single pseudo-type name
- * that neither element extraction nor compatibility can decompose. A proc type
- * (`Int32 -> String?`) keeps the `?` on its return type and is left untouched.
+ * Crystal's nilable shorthand `T?` is sugar for `T | Nil`, and pointer
+ * shorthand `T*` is sugar for `Pointer(T)`. Both must be expanded here so
+ * `Array(String)?` decomposes to a union and `UInt8*` / `UInt8*?` / `UInt8**`
+ * resolve through `Pointer(T)`. Proc types (`Int32 -> String?`, `Int32 -> Int32*`)
+ * keep `?` / `*` on their return type and are left untouched.
  */
-private fun normalizeNilable(typeText: String): String {
-    val trimmed = typeText.trim()
-    if (!trimmed.endsWith("?")) return trimmed
-    if (trimmed.containsTopLevelArrow()) return trimmed
-    val base = trimmed.dropLast(1).trim()
-    return if (base.isEmpty()) trimmed else "$base | Nil"
+private fun normalizeTypeShorthands(typeText: String): String {
+    val trimmed = unwrapTypeGrouping(typeText.trim())
+    if (trimmed.isEmpty() || trimmed.containsTopLevelArrow()) return trimmed
+    if (trimmed.endsWith("?")) {
+        val base = trimmed.dropLast(1).trim()
+        return if (base.isEmpty()) trimmed else "$base | Nil"
+    }
+    if (trimmed.endsWith("*") && !trimmed.all { it == '*' }) {
+        var pointerDepth = 0
+        var current = trimmed
+        while (current.endsWith("*") && !current.containsTopLevelArrow()) {
+            val stem = unwrapTypeGrouping(current.dropLast(1).trim())
+            if (stem.isEmpty() || stem.all { it == '*' }) break
+            pointerDepth++
+            current = stem
+            if (current.containsTopLevelUnion()) break
+        }
+        if (pointerDepth > 0) {
+            val inner = (parseTypeSet(current).render() ?: current)
+            var wrapped = inner
+            repeat(pointerDepth) {
+                wrapped = "Pointer($wrapped)"
+            }
+            return wrapped
+        }
+    }
+    return trimmed
 }
 
 private fun String.containsTopLevelArrow(): Boolean {
@@ -105,8 +125,8 @@ private fun String.containsTopLevelUnion(): Boolean {
     var depth = 0
     for (character in this) {
         when (character) {
-            '(' -> depth++
-            ')' -> if (depth > 0) depth--
+            '(', '[', '{' -> depth++
+            ')', ']', '}' -> if (depth > 0) depth--
             '|' -> if (depth == 0) return true
         }
     }
@@ -120,8 +140,8 @@ private fun unwrapTypeGrouping(typeText: String): String {
         var complete = true
         for (index in current.indices) {
             when (current[index]) {
-                '(' -> depth++
-                ')' -> depth--
+                '(', '[', '{' -> depth++
+                ')', ']', '}' -> depth--
             }
             if (depth == 0 && index != current.lastIndex) {
                 complete = false

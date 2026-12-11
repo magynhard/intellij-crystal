@@ -220,7 +220,12 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                 val declared = method.typeReference?.text
                 val owner = method.stub?.ownerQualifiedName ?: CrystalPsiUtils.methodOwnerQualifiedName(method)
                 val generic = CrystalTypeText.genericBaseAndArguments(typeName)
-                if (!isStatic && declared != null && generic?.second?.isNotEmpty() == true && owner != null) {
+                val declaredTrimmed = declared?.trim()
+                if (declaredTrimmed == "self") {
+                    knownType(if (isStatic) identity.qualifiedName else typeName)
+                } else if (declaredTrimmed == "self?") {
+                    parseTypeSet("${if (isStatic) identity.qualifiedName else typeName} | Nil")
+                } else if (!isStatic && declared != null && generic?.second?.isNotEmpty() == true && owner != null) {
                     if (method.node.findChildByType(CrystalTypes.FORALL) != null) return CrystalTypeResolution.Unknown
                     val bindings = hierarchy.ownerTypeBindings(identity, generic.second, owner)
                         ?: return CrystalTypeResolution.Unknown
@@ -340,10 +345,14 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                 return CrystalConstructorResolution.Incomplete(CrystalTypeIdentity(simpleName, candidate))
             }
             recordCandidates.singleOrNull()?.let {
-                return recordConstructor(
-                    CrystalTypeIdentity(simpleName, candidate),
-                    it.call
-                )
+                val identity = CrystalTypeIdentity(simpleName, candidate)
+                return if (it.call.containingFile === context.containingFile ||
+                    findExactRecordDeclarations(identity) == listOf(it.call)
+                ) {
+                    resolveConstructor(identity)
+                } else {
+                    resolveConstructorUncached(identity, listOf(it.call))
+                }
             }
             val identities = exactTypeIdentities(simpleName, candidate)
             if (identities.size > 1) return CrystalConstructorResolution.Incomplete(fallbackIdentity)
@@ -356,18 +365,97 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
     fun resolveConstructor(identity: CrystalTypeIdentity): CrystalConstructorResolution =
         constructorCache.getOrPut(identity) { resolveConstructorUncached(identity) }
 
-    private fun resolveConstructorUncached(identity: CrystalTypeIdentity): CrystalConstructorResolution {
-        val records = findExactRecordDeclarations(identity)
-        if (records.isNotEmpty()) {
-            return records.singleOrNull()?.let { recordConstructor(identity, it) }
-                ?: CrystalConstructorResolution.Incomplete(identity)
-        }
+    private fun resolveConstructorUncached(
+        identity: CrystalTypeIdentity,
+        overrideRecords: List<CrystalMethodCallExpression>? = null,
+    ): CrystalConstructorResolution {
+        val records = overrideRecords ?: findExactRecordDeclarations(identity)
         val declarations = hierarchy.findExactTypeDeclarations(identity)
+        if (records.isNotEmpty()) {
+            val recordCall = records.singleOrNull()
+                ?: return CrystalConstructorResolution.Incomplete(identity)
+            if (recordConstructor(identity, recordCall) !is CrystalConstructorResolution.Record ||
+                !CrystalStaticDeclarations.recordIsComplete(recordCall)
+            ) {
+                return CrystalConstructorResolution.Incomplete(identity)
+            }
+            // A record expands to a struct; a colliding non-struct declaration (such as
+            // `class Config` with its own `def initialize`) never overrides `record`.
+            if (declarations.any { it !is CrystalStructDefinition }) {
+                return CrystalConstructorResolution.Record(identity, recordCall)
+            }
+            if (declarations.any(CrystalPsiUtils::isInsideMacroControlRegion)) {
+                return CrystalConstructorResolution.Incomplete(identity)
+            }
+            val selfNew = hierarchy.collectNamedMethods(
+                identity,
+                CrystalReceiverMode.STATIC,
+                "new",
+                actualSelf = true,
+                includeModuleEdges = false,
+            )
+            if (!selfNew.complete) return CrystalConstructorResolution.Incomplete(identity)
+            val initializers = hierarchy.collectConstructorInitializers(identity)
+            if (!initializers.complete) return CrystalConstructorResolution.Incomplete(identity)
+            val hooks = constructorHooks(identity) ?: return CrystalConstructorResolution.Incomplete(identity)
+            if (hooks.isNotEmpty() && declarations.any { hasUnmodeledConstructorInput(it) }) {
+                return CrystalConstructorResolution.Incomplete(identity)
+            }
+            val templates = hooks.flatMap { hook ->
+                CrystalStaticDeclarations.constructorHookMethods(hook)
+                    ?: return CrystalConstructorResolution.Incomplete(identity)
+            }
+            if (selfNew.methods.isEmpty() && initializers.methods.isEmpty() && hooks.isEmpty()) {
+                return CrystalConstructorResolution.Record(identity, recordCall)
+            }
+            val recordInit = CrystalStaticDeclarations.recordInitialize(recordCall)
+                ?: return CrystalConstructorResolution.Incomplete(identity)
+            val newMethods = selfNew.methods + templates.filter { it.name == "new" && CrystalPsiUtils.isSelfMethod(it) }
+            val explicitInitializers = initializers.methods + templates.filter {
+                it.name == "initialize" && !CrystalPsiUtils.isSelfMethod(it)
+            }
+            if (newMethods.groupBy(hierarchy::canonicalSignature).values.any { it.size > 1 } ||
+                explicitInitializers.groupBy(hierarchy::canonicalSignature).values.any { it.size > 1 }) {
+                return CrystalConstructorResolution.Incomplete(identity)
+            }
+            val initializerMethods = (explicitInitializers + recordInit)
+                .distinctBy(hierarchy::canonicalSignature)
+            constructorSelfResults[identity] = newMethods.filter { method ->
+                CrystalConstructorAllocation.dependencies(method, templates)?.all { name ->
+                    val written = hierarchy.collectNamedMethods(
+                        identity, CrystalReceiverMode.STATIC, name, actualSelf = true, includeModuleEdges = false,
+                    )
+                    written.complete && written.methods.isEmpty() &&
+                        (name != "allocate" || templates.none { it.name == name && CrystalPsiUtils.isSelfMethod(it) })
+                } == true
+            }.toSet()
+            val explicitSignatures = if (newMethods.isEmpty()) emptySet() else {
+                newMethods.flatMapTo(linkedSetOf(), hierarchy::constructorDispatchSignatures)
+            }
+            val forwardedInitializers = if (explicitSignatures.isEmpty()) initializerMethods else {
+                initializerMethods.filter { initializer ->
+                    val optionalCount = initializer.parameterList?.parameterList.orEmpty().count { it.expression != null }
+                    if (optionalCount > 12) true
+                    else hierarchy.constructorDispatchSignatures(initializer).none(explicitSignatures::contains)
+                }
+            }
+            val methods = newMethods + forwardedInitializers
+            if (methods.isEmpty()) {
+                return CrystalConstructorResolution.Incomplete(identity)
+            }
+            return if (hooks.isNotEmpty()) CrystalConstructorResolution.Incomplete(identity, methods)
+            else CrystalConstructorResolution.Methods(identity, methods)
+        }
         if (declarations.isEmpty() || declarations.any(CrystalPsiUtils::isInsideMacroControlRegion)) {
             return CrystalConstructorResolution.Incomplete(identity)
         }
         if (declarations.any { it.node.findChildByType(CrystalTypes.ABSTRACT) != null }) {
             return CrystalConstructorResolution.Abstract(identity)
+        }
+        // `Enum.new(value)` is compiler-provided and has no indexed declaration, so an enum
+        // constructor can never be proven absent.
+        if (declarations.any { it is CrystalEnumDefinition }) {
+            return CrystalConstructorResolution.Incomplete(identity)
         }
         if (declarations.any { it !is CrystalClassDefinition && it !is CrystalStructDefinition }) {
             return CrystalConstructorResolution.Unavailable(identity)
@@ -642,7 +730,10 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         }
         if (element is CrystalStatement) return resolveStatement(element)
         if (element is CrystalExpressionStatement) {
-            return element.expressionList.firstOrNull()?.let(::resolve) ?: knownType("Nil")
+            return element.nestedAssignment?.let(::resolve)
+                ?: element.nestedIndexedAssignment?.let(::resolve)
+                ?: element.expressionList.lastOrNull()?.let(::resolve)
+                ?: knownType("Nil")
         }
         if (element is CrystalAssignment) return resolve(assignmentRhs(element)
             ?: return CrystalTypeResolution.Unknown)
@@ -1594,7 +1685,15 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         val parameter = parameters.firstOrNull {
             name in it.localBindingNames() || it.parameterNameInfo().storageName == name
         } ?: return null
-        return parameter.typeReference?.text?.let(::parseTypeSet) ?: CrystalTypeResolution.Unknown
+        if (parameter.node.findChildByType(CrystalTypes.DOUBLE_STAR) != null) {
+            return knownType("NamedTuple")
+        }
+        val isSplat = parameter.node.findChildByType(CrystalTypes.STAR) != null
+        val typeText = parameter.typeReference?.text?.trim()?.takeIf { it.isNotEmpty() }
+        if (isSplat) {
+            return if (typeText != null) parseTypeSet("Tuple($typeText)") else knownType("Tuple")
+        }
+        return typeText?.let(::parseTypeSet) ?: CrystalTypeResolution.Unknown
     }
 
     private fun lexicalBoundary(position: PsiElement, name: String): PsiElement? {
@@ -2595,7 +2694,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             // The abrupt arm takes the guard: fall-through keeps the surviving
             // polarity (`return "" if x.nil?` continues with non-nil `x`).
             // Anything else (including a missing keyword) keeps the base state.
-            val surviving = postfix?.let { modifier ->
+            val surviving = postfix.let { modifier ->
                 if (modifier.node.findChildByType(CrystalTypes.UNLESS) != null &&
                     modifier.node.findChildByType(CrystalTypes.IF) == null
                 ) {
@@ -2617,6 +2716,9 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             ?: element as? CrystalIndexedAssignment
         if (indexedAssignment != null) {
             return flowIndexedAssignment(indexedAssignment, name, incoming)
+        }
+        if (element is CrystalNestedIndexedAssignment) {
+            return flowNestedIndexedAssignment(element, name, incoming)
         }
         val property = (element as? CrystalStatement)?.propertyDeclaration
             ?: element as? CrystalPropertyDeclaration
@@ -2652,7 +2754,19 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                         val rhs = assignmentRhs(currentAssignment)
                             ?: return VariableFlow.falling(VariableState.Unknown)
                         val rhsFlow = flowElement(rhs, name, base)
-                        val assigned = VariableState.Bound(resolve(rhs), CrystalVariableProvenance.ASSIGNMENT,
+                        // `x += rhs` expands to `x = x + rhs`: the new binding is the operator
+                        // result on the incoming value, never the bare right-hand side.
+                        val compoundOperator = currentAssignment.node.getChildren(null)
+                            .firstOrNull { it.elementType in COMPOUND_ASSIGN_OPERATOR_TYPES }
+                            ?.elementType
+                        val assignedValue = if (compoundOperator == null) {
+                            resolve(rhs)
+                        } else {
+                            val incomingType = base.result as? CrystalTypeResolution.Known
+                            if (incomingType == null) CrystalTypeResolution.Unknown
+                            else resolveCompoundOperatorValue(incomingType, rhs, compoundOperator)
+                        }
+                        val assigned = VariableState.Bound(assignedValue, CrystalVariableProvenance.ASSIGNMENT,
                             guaranteesAfterWrite(rhsFlow.state, currentAssignment, name))
                         val exceptional = rhsFlow.exceptionalStates +
                             if (mayRaise(rhs)) listOf(VariableState.Unknown) else emptyList()
@@ -2748,16 +2862,41 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         val expressionStatement = (element as? CrystalStatement)?.expressionStatement
             ?: element as? CrystalExpressionStatement
         if (expressionStatement != null) {
-            var flow = VariableFlow.falling(incoming)
-            for (expression in expressionStatement.expressionList) {
-                if (!flow.fallsThrough) break
-                val next = flowExpression(expression, name, flow.state)
-                flow = next.copy(
-                    exceptionalStates = flow.exceptionalStates + next.exceptionalStates,
-                    abruptExits = flow.abruptExits + next.abruptExits,
-                )
+            val postfix = expressionStatement.postfixModifier
+            fun flowBody(base: VariableState): VariableFlow {
+                var flow = VariableFlow.falling(base)
+                val parts: List<PsiElement> = expressionStatement.expressionList +
+                    listOfNotNull(expressionStatement.nestedAssignment, expressionStatement.nestedIndexedAssignment)
+                for (part in parts) {
+                    if (!flow.fallsThrough) break
+                    val next = if (part is CrystalExpression) {
+                        flowExpression(part, name, flow.state)
+                    } else {
+                        flowElement(part, name, flow.state)
+                    }
+                    flow = next.copy(
+                        exceptionalStates = flow.exceptionalStates + next.exceptionalStates,
+                        abruptExits = flow.abruptExits + next.abruptExits,
+                    )
+                }
+                return flow
             }
-            return flow
+            if (postfix == null) return flowBody(incoming)
+            if (postfix.node.findChildByType(CrystalTypes.RESCUE) != null) {
+                val body = flowBody(incoming)
+                if (body.exceptionalStates.isEmpty()) return body
+                val rescue = flowElement(postfix.conditionElement(), name, exceptionalIncoming(body, incoming))
+                return mergeFlows(listOf(body.copy(exceptionalStates = emptyList()), rescue))
+            }
+            val condition = flowElement(postfix.conditionElement(), name, incoming)
+            if (!condition.fallsThrough) return condition
+            val body = flowBody(condition.state)
+            return VariableFlow(
+                if (body.fallsThrough) mergeStates(listOf(condition.state, body.state)) else condition.state,
+                fallsThrough = true,
+                exceptionalStates = condition.exceptionalStates + body.exceptionalStates,
+                abruptExits = condition.abruptExits + body.abruptExits,
+            )
         }
         val expression = element as? CrystalExpression
         val embeddedCase = expression?.let { PsiTreeUtil.findChildOfType(it, CrystalCaseStatement::class.java) }
@@ -2867,6 +3006,51 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             fallsThrough = true,
             exceptionalStates = condition?.exceptionalStates.orEmpty() + flow.exceptionalStates,
             abruptExits = condition?.abruptExits.orEmpty() + flow.abruptExits,
+        )
+    }
+
+    private fun flowNestedIndexedAssignment(
+        assignment: CrystalNestedIndexedAssignment,
+        name: String,
+        incoming: VariableState,
+    ): VariableFlow {
+        val children = significantChildren(assignment)
+        val assignOpIndex = children.indexOfFirst {
+            it.node.elementType == CrystalTypes.ASSIGN || it.node.elementType in COMPOUND_ASSIGN_OPERATOR_TYPES
+        }
+        val targetElements = if (assignOpIndex > 0) children.take(assignOpIndex) else emptyList()
+        val assignOpType = if (assignOpIndex >= 0) children[assignOpIndex].node.elementType else null
+        val compound = assignOpType != null && assignOpType != CrystalTypes.ASSIGN
+        val shortCircuit = assignOpType == CrystalTypes.OR_OR_ASSIGN || assignOpType == CrystalTypes.AND_AND_ASSIGN
+        val rhs: PsiElement? = assignment.indexedAssignment ?: assignment.nestedAssignment ?: assignment.expression
+
+        var target = VariableFlow.falling(incoming)
+        for (child in targetElements) {
+            if (!target.fallsThrough) break
+            val next = flowElement(child, name, target.state)
+            target = VariableFlow(
+                next.state,
+                next.fallsThrough,
+                target.exceptionalStates + next.exceptionalStates,
+                target.abruptExits + next.abruptExits,
+            )
+        }
+        if (!target.fallsThrough) return target
+        val getterExceptions = target.exceptionalStates +
+            if (compound) listOf(target.state) else emptyList()
+        if (rhs == null) return target.copy(exceptionalStates = getterExceptions)
+        val value = flowElement(rhs, name, target.state)
+        val normal = if (shortCircuit) {
+            if (value.fallsThrough) mergeStates(listOf(target.state, value.state)) else target.state
+        } else {
+            value.state
+        }
+        val setterExceptions = if (value.fallsThrough) listOf(value.state) else emptyList()
+        return VariableFlow(
+            normal,
+            value.fallsThrough || shortCircuit,
+            getterExceptions + value.exceptionalStates + setterExceptions,
+            target.abruptExits + value.abruptExits,
         )
     }
 
@@ -3185,13 +3369,11 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             it.node.elementType == CrystalTypes.AND_AND || it.node.elementType == CrystalTypes.OR_OR
         }
         if (logical >= 0) return flowLogicalExpression(children, name, incoming)
-        val assignment = PsiTreeUtil.getChildOfType(element, CrystalAssignment::class.java)
-        if (assignment != null) return flowElement(assignment, name, incoming)
         if (element is CrystalGroupedExpression) {
             return flowGroupedExpression(element, name, incoming)
         }
-        if (assignIndex > 0 && assignIndex < children.lastIndex) {
-            val assignedName = children.take(assignIndex).lastOrNull()?.text
+        if (assignIndex == 1 && assignIndex < children.lastIndex) {
+            val assignedName = children[0].text
             if (assignedName == name) {
                 val rhs = children[assignIndex + 1]
                 val rhsFlow = flowElement(rhs, name, incoming)
@@ -3212,6 +3394,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         var sawAssignment = false
         for (child in children) {
             if (child is CrystalExpression || child is CrystalGroupedExpression ||
+                child is CrystalAssignment || child is CrystalNestedIndexedAssignment ||
                 containsAssignment(child, name) || containsActiveHeredoc(child) ||
                 containsExpressionAbrupt(child)
             ) {
@@ -3222,7 +3405,9 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                     exceptionalStates = exceptional,
                     abruptExits = exits,
                 )
-                if (next.state != state) sawAssignment = true
+                if (next.state != state || child is CrystalAssignment || child is CrystalNestedIndexedAssignment) {
+                    sawAssignment = true
+                }
                 state = next.state
             }
         }
@@ -3558,7 +3743,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                 if (mayRaise(child)) exceptional.add(state)
                 continue
             }
-            val next = if (child is CrystalAssignment) {
+            val next = if (child is CrystalAssignment || child is CrystalNestedIndexedAssignment) {
                 flowElement(child, name, state)
             } else {
                 flowNestedEvaluation(child, name, state)
@@ -3710,7 +3895,12 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                 if (candidates.size > 1 && candidates.any { it.typeReference == null }) {
                     return CrystalTypeResolution.Unknown
                 }
-                val returns = candidates.map { resolveMethodReturn(it) }
+                val returns = candidates.map { method ->
+                    val declaredTrimmed = method.typeReference?.text?.trim()
+                    if (declaredTrimmed == "self") knownType(ownerName)
+                    else if (declaredTrimmed == "self?") parseTypeSet("$ownerName | Nil")
+                    else resolveMethodReturn(method)
+                }
                 if (returns.distinct().size != 1) return CrystalTypeResolution.Unknown
                 return returns.first()
             }
@@ -4043,9 +4233,9 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
      * the two shapes, so children are traversed directly.
      */
     private fun tupleElements(tuple: CrystalTupleLiteral): List<PsiElement> =
-        tuple.expressionList?.children?.mapNotNull { child ->
+        tuple.expressionList.children.mapNotNull { child ->
             child.takeIf { it is CrystalAssignment || it is CrystalExpression }
-        }.orEmpty()
+        }
 
     private fun resolveAbruptValues(values: List<PsiElement>): CrystalTypeResolution = when (values.size) {
         0 -> knownType("Nil")
@@ -4192,6 +4382,15 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         }
     }
 
+    private fun explicitInstanceMethodNames(explicit: List<CrystalMethodDefinition>, owner: String): Set<String> =
+        explicit.asSequence()
+            .filter {
+                !CrystalPsiUtils.isSelfMethod(it) &&
+                    (it.stub?.ownerQualifiedName ?: CrystalPsiUtils.methodOwnerQualifiedName(it)) == owner
+            }
+            .mapNotNull { it.name }
+            .toSet()
+
     private fun classMethods(name: String): List<CrystalMethodDefinition> = methodsByTypeCache.getOrPut(name) {
         val explicit = CrystalIndexService.findMethodsByClass(name, context.project, GlobalSearchScope.allScope(context.project))
             .filter(effectiveSources::contains)
@@ -4202,19 +4401,23 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             written + CrystalStaticDeclarations.accessorMethods(declaration) +
                 if (declaration is CrystalEnumDefinition) CrystalStaticDeclarations.enumPredicates(declaration) else emptyList()
         } + records(name).flatMap { CrystalStaticDeclarations.recordReaders(it.call) }
-        if (!hasPrimitivesConversions || name !in CrystalStaticDeclarations.PRIMITIVE_NUMERIC_TYPES) {
+        if (name == "Pointer") {
+            val pointerDeclarations = types(name).filterIsInstance<CrystalStructDefinition>()
+                .filter { CrystalPsiUtils.buildQualifiedName(it) == "Pointer" }
+            val pointerOwner = pointerDeclarations.firstOrNull {
+                PsiTreeUtil.getChildOfType(it, CrystalTypeParameters::class.java) != null
+            } ?: pointerDeclarations.firstOrNull() ?: return@getOrPut explicit
+            val explicitNames = explicitInstanceMethodNames(explicit, "Pointer")
+            return@getOrPut explicit + CrystalStaticDeclarations.pointerMethods(pointerOwner)
+                .filter { it.name !in explicitNames }
+        }
+        if (!hasPrimitivesConversions || name !in CrystalStaticDeclarations.PRIMITIVE_NUMERIC_OR_ABSTRACT_TYPES) {
             return@getOrPut explicit
         }
         val primitiveOwner = types(name).firstOrNull {
             it is CrystalStructDefinition && CrystalPsiUtils.buildQualifiedName(it) == name
         } ?: return@getOrPut explicit
-        val explicitNames = explicit.asSequence()
-            .filter {
-                !CrystalPsiUtils.isSelfMethod(it) &&
-                    (it.stub?.ownerQualifiedName ?: CrystalPsiUtils.methodOwnerQualifiedName(it)) == name
-            }
-            .mapNotNull { it.name }
-            .toSet()
+        val explicitNames = explicitInstanceMethodNames(explicit, name)
         explicit + CrystalStaticDeclarations.primitiveNumericMethods(primitiveOwner)
             .filter { it.name !in explicitNames }
     }

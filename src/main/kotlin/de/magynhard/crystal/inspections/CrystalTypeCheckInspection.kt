@@ -140,9 +140,11 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
         // instead of guessing from project-wide name matches: argument
         // diagnostics require exact resolution.
         if (methodName == "new" && isBareNewInSelfContext(callExpr)) {
-            val enclosingType = CrystalPsiUtils.getEnclosingType(callExpr)
-            val qualifiedName = enclosingType?.let(CrystalPsiUtils::buildQualifiedName)
+            val qualifiedName = CrystalPsiUtils.callSiteOwnerQualifiedName(callExpr)
             if (qualifiedName != null) {
+                // Polymorphic bare `new` inside `def Object.*` dispatches to the concrete
+                // subclass at runtime (`Int32.new`, `Array.new`, ...), never `Object.new`.
+                if (qualifiedName == "Object") return
                 val identity = CrystalTypeIdentity(
                     qualifiedName.substringAfterLast("::"),
                     qualifiedName,
@@ -190,9 +192,17 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
             if ((type == CrystalTypes.IDENTIFIER || type == CrystalTypes.CONSTANT) && child.text == "new") break
             child = child.nextSibling
         }
-        val enclosingMethod = PsiTreeUtil.getParentOfType(callExpr, CrystalMethodDefinition::class.java)
-        if (enclosingMethod != null && enclosingMethod.node.findChildByType(CrystalTypes.SELF) == null) return false
-        return CrystalPsiUtils.getEnclosingType(callExpr) != null
+        val enclosingMethod = PsiTreeUtil.getParentOfType(
+            callExpr,
+            CrystalMethodDefinition::class.java,
+            true,
+            CrystalClassDefinition::class.java,
+            CrystalStructDefinition::class.java,
+            CrystalModuleDefinition::class.java,
+            CrystalEnumDefinition::class.java,
+        )
+        if (enclosingMethod != null && !CrystalPsiUtils.isSelfMethod(enclosingMethod)) return false
+        return CrystalPsiUtils.callSiteOwnerQualifiedName(callExpr) != null
     }
 
     /**
@@ -424,34 +434,18 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
         paramType: String,
         isUnsuffixedNumericLiteral: Boolean = false,
     ): Boolean {
+        val argMembers = CrystalTypeCompatibility.splitTopLevelUnion(argType)
+        if (argMembers.size > 1) {
+            return argMembers.all { argumentCompatible(context, it, paramType, isUnsuffixedNumericLiteral) }
+        }
         if (CrystalTypeCompatibility.isCompatible(argType, paramType, isUnsuffixedNumericLiteral)) return true
-        for (member in splitTopLevelUnion(paramType)) {
+        for (member in CrystalTypeCompatibility.splitTopLevelUnion(paramType)) {
             if (CrystalTypeCompatibility.isCompatible(argType, member, isUnsuffixedNumericLiteral)) continue
             if (de.magynhard.crystal.analysis.CrystalGenericIncludeCompat.includeEdgeCompatible(argType, member, context) == true) {
                 return true
             }
         }
         return false
-    }
-
-    /** Splits a union type on top-level pipes only (generics keep their pipes). */
-    private fun splitTopLevelUnion(paramType: String): List<String> {
-        if (!paramType.contains("|")) return listOf(paramType)
-        val members = mutableListOf<String>()
-        var depth = 0
-        var start = 0
-        for ((index, char) in paramType.withIndex()) {
-            when (char) {
-                '(', '{', '[' -> depth++
-                ')', '}', ']' -> depth--
-                '|' -> if (depth == 0) {
-                    members.add(paramType.substring(start, index).trim())
-                    start = index + 1
-                }
-            }
-        }
-        members.add(paramType.substring(start).trim())
-        return members.filter { it.isNotEmpty() }
     }
 
     private fun checkOverloadTypes(
@@ -501,6 +495,10 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
         // Complete-call acceptance: at least one candidate accepts every slot.
         if (evaluations.any { verdicts -> verdicts.all { it.accepted } }) return
 
+        // Crystal multidispatch: a union argument (A | B) succeeds when every member
+        // combination is accepted by at least one arity-applicable overload.
+        if (unionOverloadsAcceptAllMembers(arityApplicable, slots, context)) return
+
         // Pick the closest candidate(s): fewest rejected slots, breaking ties by
         // the longest matching prefix (largest first failing index).
         val scored = evaluations.mapNotNull { verdicts ->
@@ -531,6 +529,71 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
                 "Type mismatch: expected $expectedDesc, got '${slot.typeName}'",
                 ProblemHighlightType.GENERIC_ERROR,
             )
+        }
+    }
+
+    private fun unionOverloadsAcceptAllMembers(
+        arityApplicable: List<CrystalMethodDefinition>,
+        slots: List<EffectiveSlot>,
+        context: PsiElement,
+    ): Boolean {
+        if (arityApplicable.isEmpty()) return false
+        val slotMembers = slots.map { slot ->
+            val members = slot.typeName?.let(CrystalTypeCompatibility::splitTopLevelUnion).orEmpty()
+            if (members.size > 1) members else listOf(slot.typeName)
+        }
+        if (slotMembers.all { it.size <= 1 }) return false
+
+        fun withMember(slot: EffectiveSlot, memberType: String?, preserveLiteral: Boolean): EffectiveSlot =
+            when (slot) {
+                is EffectiveSlot.Positional -> slot.copy(
+                    typeName = memberType,
+                    isUnsuffixedNumericLiteral = if (preserveLiteral) slot.isUnsuffixedNumericLiteral else false,
+                )
+                is EffectiveSlot.Named -> slot.copy(typeName = memberType)
+            }
+
+        val product = slotMembers.fold(1L) { acc, list -> (acc * list.size).coerceAtMost(65L) }
+        if (product <= 64L) {
+            val chosen = arrayOfNulls<String?>(slots.size)
+            fun checkCombinations(slotIndex: Int): Boolean {
+                if (slotIndex == slots.size) {
+                    val comboSlots = slots.mapIndexed { idx, slot ->
+                        withMember(slot, chosen[idx], slotMembers[idx].size <= 1)
+                    }
+                    return arityApplicable.any { method ->
+                        comboSlots.indices.all { idx ->
+                            evaluateExpandedSlot(method, comboSlots, idx, context).accepted
+                        }
+                    }
+                }
+                for (member in slotMembers[slotIndex]) {
+                    chosen[slotIndex] = member
+                    if (!checkCombinations(slotIndex + 1)) return false
+                }
+                return true
+            }
+            return checkCombinations(0)
+        }
+
+        // Large union cross-product fallback: every member of each union slot must
+        // match at least one arity-applicable overload whose non-union slots also accept.
+        return slotMembers.indices.all { unionIdx ->
+            if (slotMembers[unionIdx].size <= 1) return@all true
+            slotMembers[unionIdx].all { member ->
+                val overriddenSlots = slots.mapIndexed { idx, slot ->
+                    if (idx == unionIdx) withMember(slot, member, preserveLiteral = false) else slot
+                }
+                arityApplicable.any { method ->
+                    overriddenSlots.indices.all { idx ->
+                        if (idx == unionIdx || slotMembers[idx].size <= 1) {
+                            evaluateExpandedSlot(method, overriddenSlots, idx, context).accepted
+                        } else {
+                            true
+                        }
+                    }
+                }
+            }
         }
     }
 

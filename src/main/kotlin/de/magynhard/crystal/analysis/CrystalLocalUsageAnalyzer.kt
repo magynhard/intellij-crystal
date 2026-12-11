@@ -343,7 +343,20 @@ class CrystalLocalUsageAnalyzer(private val root: PsiElement) {
         activeHeredocBodies[element]?.let { return flowElement(it, frame, incoming) }
         return when (element) {
             is CrystalAssignment -> flowAssignment(element, frame, incoming)
-            is CrystalIndexedAssignment -> flowIndexedAssignment(element, frame, incoming)
+            is CrystalIndexedAssignment -> flowIndexedAssignment(
+                element,
+                element.evaluationComponents(),
+                element.postfixModifier,
+                frame,
+                incoming,
+            )
+            is CrystalNestedIndexedAssignment -> flowIndexedAssignment(
+                element,
+                element.evaluationComponents(),
+                postfix = null,
+                frame,
+                incoming,
+            )
             is CrystalMultiAssignment -> flowMultiAssignment(element, frame, incoming)
             is CrystalGroupedExpression -> flowGroupedAssignment(element, frame, incoming)
             is CrystalMethodBody -> flowProtected(
@@ -392,8 +405,9 @@ class CrystalLocalUsageAnalyzer(private val root: PsiElement) {
     private fun flowRegularElement(element: PsiElement, frame: Frame, incoming: State): Flow {
         var state = incoming
         val elementType = element.node.elementType
-        val isIndexedReceiverKeyword = element.parent is CrystalIndexedAssignment &&
-            CrystalTokenTypes.KEYWORD_VARIABLES.contains(elementType)
+        val isIndexedReceiverKeyword =
+            (element.parent is CrystalIndexedAssignment || element.parent is CrystalNestedIndexedAssignment) &&
+                CrystalTokenTypes.KEYWORD_VARIABLES.contains(elementType)
         if ((elementType == CrystalTypes.IDENTIFIER || isIndexedReceiverKeyword) &&
             isLocalReadIdentifier(element)
         ) {
@@ -525,7 +539,7 @@ class CrystalLocalUsageAnalyzer(private val root: PsiElement) {
     }
 
     private fun flowAssignment(assignment: CrystalAssignment, frame: Frame, incoming: State): Flow {
-        val rhs = assignment.assignment ?: assignment.expression
+        val rhs = assignment.assignment ?: assignment.nestedIndexedAssignment ?: assignment.expression
         val heredocBindings = heredocBodyBindings(listOfNotNull(rhs), assignment.heredocBodies)
         heredocBindings.forEach { (header, body) -> activeHeredocBodies[header] = body }
         try {
@@ -572,12 +586,12 @@ class CrystalLocalUsageAnalyzer(private val root: PsiElement) {
     }
 
     private fun flowIndexedAssignment(
-        assignment: CrystalIndexedAssignment,
+        assignment: PsiElement,
+        evaluation: CrystalIndexedAssignmentEvaluation,
+        postfix: CrystalPostfixModifier?,
         frame: Frame,
         incoming: State,
     ): Flow {
-        val postfix = assignment.postfixModifier
-        val evaluation = assignment.evaluationComponents()
         val rhs = evaluation.rhs
         fun flowAssignment(base: State): Flow {
             val target = flowElements(evaluation.targetElements, frame, base)
@@ -616,7 +630,7 @@ class CrystalLocalUsageAnalyzer(private val root: PsiElement) {
         var rhsState = incoming
         val compound = assignment.node.findChildByType(CrystalTypes.ASSIGN) == null
         if (compound) read(symbol, rhsState, frame)
-        val rhs = assignment.assignment ?: assignment.expression
+        val rhs = assignment.assignment ?: assignment.nestedIndexedAssignment ?: assignment.expression
         val rhsFlow = rhs?.let { flowElement(it, frame, rhsState) } ?: Flow(rhsState)
         val normal = rhsFlow.normal
         val definition = definitionsByAssignment[assignment]
@@ -968,7 +982,7 @@ class CrystalLocalUsageAnalyzer(private val root: PsiElement) {
     private fun potentialFailurePoints(element: PsiElement): List<PsiElement> {
         activeHeredocBodies[element]?.let { return potentialFailurePoints(it) }
         if (element is CrystalAssignment) {
-            val points = (element.assignment ?: element.expression)
+            val points = (element.assignment ?: element.nestedIndexedAssignment ?: element.expression)
                 ?.let(::potentialFailurePoints).orEmpty().toMutableList()
             if (element.node.findChildByType(CrystalTypes.ASSIGN) == null) points.add(element)
             return points
@@ -1017,7 +1031,8 @@ class CrystalLocalUsageAnalyzer(private val root: PsiElement) {
             return frame?.lookup(name, element.textOffset) == null
         }
         if (element is CrystalMethodCallExpression || element is CrystalBareMethodCallExpression ||
-            element is CrystalDotCallAccess || element is CrystalIndexedAssignment
+            element is CrystalDotCallAccess || element is CrystalIndexedAssignment ||
+            element is CrystalNestedIndexedAssignment
         ) return true
         return element.node.getChildren(null).any {
             CrystalTokenTypes.OPERATORS.contains(it.elementType) &&

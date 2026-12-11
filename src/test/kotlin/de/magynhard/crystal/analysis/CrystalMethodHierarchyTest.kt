@@ -589,4 +589,58 @@ class CrystalMethodHierarchyTest : BasePlatformTestCase() {
         assertEquals(mapOf("T" to "Number"), session.ownerTypeBindings(identity, emptyList(), "Comparable"))
         assertEquals("Number", de.magynhard.crystal.completion.CrystalTypeInference.inferType("x", file, project))
     }
+
+    fun testBodyDefGeneratingMacroMarksDeclaringTypeUncertainWithoutPoisoningSubclasses() {
+        val file = myFixture.configureByText(
+            "parser.cr",
+            """
+                class Object
+                end
+                macro def_equals(*fields)
+                  def ==(other : self)
+                    true
+                  end
+                end
+                class Parser < Object
+                  macro parse_operator(name, op)
+                    def {{name.id}}
+                      {{op}}
+                    end
+                  end
+                  parse_operator :parse_or, :|
+                  def_equals @tokens
+                  def parse
+                  end
+                end
+                class SubParser < Parser
+                  def own
+                  end
+                end
+                class Model < Object
+                  def_equals @id
+                  def id
+                  end
+                end
+            """.trimIndent(),
+        )
+        val session = CrystalTypeSetResolver.session(file)
+        val parserId = CrystalTypeIdentity("Parser", "Parser")
+        val subParserId = CrystalTypeIdentity("SubParser", "SubParser")
+        val modelId = CrystalTypeIdentity("Model", "Model")
+
+        val parserGenerated = session.collectNamedMethods(parserId, CrystalReceiverMode.INSTANCE, "parse_or")
+        assertFalse("Body-level def-generating macro must make missing method uncertain in Parser", parserGenerated.complete)
+
+        val parserExplicit = session.collectNamedMethods(parserId, CrystalReceiverMode.INSTANCE, "parse")
+        assertTrue("Explicit method in Parser stays complete", parserExplicit.complete)
+        assertEquals(1, parserExplicit.methods.size)
+
+        val subParserMissing = session.collectNamedMethods(subParserId, CrystalReceiverMode.INSTANCE, "parse_or")
+        assertTrue("Subclass must NOT be poisoned by parent's body macro uncertainty", subParserMissing.complete)
+        assertEmpty(subParserMissing.methods)
+
+        val modelMissing = session.collectNamedMethods(modelId, CrystalReceiverMode.INSTANCE, "bogus")
+        assertTrue("Fixed-surface def_equals must keep collection complete", modelMissing.complete)
+        assertEmpty(modelMissing.methods)
+    }
 }
