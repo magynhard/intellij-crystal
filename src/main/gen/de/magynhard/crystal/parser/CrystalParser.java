@@ -4397,15 +4397,25 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   }
 
   /* ********************************************************** */
-  // assign_op NLS expression
+  // assign_op NLS (nested_assignment | nested_indexed_assignment | expression)
   static boolean expression_assign_suffix(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "expression_assign_suffix")) return false;
     boolean result_;
     Marker marker_ = enter_section_(builder_);
     result_ = assign_op(builder_, level_ + 1);
     result_ = result_ && NLS(builder_, level_ + 1);
-    result_ = result_ && expression(builder_, level_ + 1);
+    result_ = result_ && expression_assign_suffix_2(builder_, level_ + 1);
     exit_section_(builder_, marker_, null, result_);
+    return result_;
+  }
+
+  // nested_assignment | nested_indexed_assignment | expression
+  private static boolean expression_assign_suffix_2(PsiBuilder builder_, int level_) {
+    if (!recursion_guard_(builder_, level_, "expression_assign_suffix_2")) return false;
+    boolean result_;
+    result_ = nested_assignment(builder_, level_ + 1);
+    if (!result_) result_ = nested_indexed_assignment(builder_, level_ + 1);
+    if (!result_) result_ = expression(builder_, level_ + 1);
     return result_;
   }
 
@@ -11003,7 +11013,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
   //                       // admits word keywords only — operators stay invalid in this
   //                       // nested position (they bind through the statement-level
   //                       // expression_assign_suffix instead).
-  //                       | NLS DOT (IDENTIFIER | keyword_identifier) (compound_assign_op | ASSIGN) expression
+  //                       | NLS DOT (IDENTIFIER | keyword_identifier) (compound_assign_op | ASSIGN) (nested_assignment | nested_indexed_assignment | expression)
   //                      | NLS dot_call_access [block]
   //                      // Nil-question chain on non-identifier receivers (`$1?.presence`,
   //                      // ameba admonition): tight only, so the spaced ternary `a ? b : c`
@@ -11085,7 +11095,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     return result_;
   }
 
-  // NLS DOT (IDENTIFIER | keyword_identifier) (compound_assign_op | ASSIGN) expression
+  // NLS DOT (IDENTIFIER | keyword_identifier) (compound_assign_op | ASSIGN) (nested_assignment | nested_indexed_assignment | expression)
   private static boolean postfix_op_2(PsiBuilder builder_, int level_) {
     if (!recursion_guard_(builder_, level_, "postfix_op_2")) return false;
     boolean result_;
@@ -11094,7 +11104,7 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     result_ = result_ && consumeToken(builder_, DOT);
     result_ = result_ && postfix_op_2_2(builder_, level_ + 1);
     result_ = result_ && postfix_op_2_3(builder_, level_ + 1);
-    result_ = result_ && expression(builder_, level_ + 1);
+    result_ = result_ && postfix_op_2_4(builder_, level_ + 1);
     exit_section_(builder_, marker_, null, result_);
     return result_;
   }
@@ -11114,6 +11124,16 @@ public class CrystalParser implements PsiParser, LightPsiParser {
     boolean result_;
     result_ = compound_assign_op(builder_, level_ + 1);
     if (!result_) result_ = consumeToken(builder_, ASSIGN);
+    return result_;
+  }
+
+  // nested_assignment | nested_indexed_assignment | expression
+  private static boolean postfix_op_2_4(PsiBuilder builder_, int level_) {
+    if (!recursion_guard_(builder_, level_, "postfix_op_2_4")) return false;
+    boolean result_;
+    result_ = nested_assignment(builder_, level_ + 1);
+    if (!result_) result_ = nested_indexed_assignment(builder_, level_ + 1);
+    if (!result_) result_ = expression(builder_, level_ + 1);
     return result_;
   }
 

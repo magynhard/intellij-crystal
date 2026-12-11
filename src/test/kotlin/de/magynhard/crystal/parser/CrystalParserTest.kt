@@ -823,4 +823,12 @@ class CrystalParserTest : ParsingTestCase("", "cr", CrystalParserDefinition()) {
     fun testMacroGeneratedLabels() {
         doTest(true)
     }
+
+    fun testChainedSetterAssignments() {
+        doTest(true)
+    }
+
+    fun testInterpolationKeywords() {
+        doTest(true)
+    }
 }

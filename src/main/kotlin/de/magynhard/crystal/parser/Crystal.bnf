@@ -822,7 +822,7 @@ private statement_body ::= if_statement
 
 expression_statement ::= expression [expression_assign_suffix [postfix_modifier] | postfix_modifier] [heredoc_bodies]
 
-private expression_assign_suffix ::= assign_op NLS expression
+private expression_assign_suffix ::= assign_op NLS (nested_assignment | nested_indexed_assignment | expression)
 
 // Postfix modifiers accept assignments as their condition
 // (`return [] of T unless t = h[k]?`, `puts x if v = f`), mirroring block-level
@@ -1234,7 +1234,7 @@ private postfix_op ::= NLS DOT (AS | AS_QUESTION | IS_A) LPAREN type_reference R
                       // admits word keywords only — operators stay invalid in this
                       // nested position (they bind through the statement-level
                       // expression_assign_suffix instead).
-                      | NLS DOT (IDENTIFIER | keyword_identifier) (compound_assign_op | ASSIGN) expression
+                      | NLS DOT (IDENTIFIER | keyword_identifier) (compound_assign_op | ASSIGN) (nested_assignment | nested_indexed_assignment | expression)
                      | NLS dot_call_access [block]
                      // Nil-question chain on non-identifier receivers (`$1?.presence`,
                      // ameba admonition): tight only, so the spaced ternary `a ? b : c`

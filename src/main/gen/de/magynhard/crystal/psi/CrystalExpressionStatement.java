@@ -14,6 +14,12 @@ public interface CrystalExpressionStatement extends PsiElement {
   CrystalHeredocBodies getHeredocBodies();
 
   @Nullable
+  CrystalNestedAssignment getNestedAssignment();
+
+  @Nullable
+  CrystalNestedIndexedAssignment getNestedIndexedAssignment();
+
+  @Nullable
   CrystalPostfixModifier getPostfixModifier();
 
 }

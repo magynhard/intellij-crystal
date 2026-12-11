@@ -41,6 +41,18 @@ public class CrystalExpressionStatementImpl extends ASTWrapperPsiElement impleme
 
   @Override
   @Nullable
+  public CrystalNestedAssignment getNestedAssignment() {
+    return PsiTreeUtil.getChildOfType(this, CrystalNestedAssignment.class);
+  }
+
+  @Override
+  @Nullable
+  public CrystalNestedIndexedAssignment getNestedIndexedAssignment() {
+    return PsiTreeUtil.getChildOfType(this, CrystalNestedIndexedAssignment.class);
+  }
+
+  @Override
+  @Nullable
   public CrystalPostfixModifier getPostfixModifier() {
     return PsiTreeUtil.getChildOfType(this, CrystalPostfixModifier.class);
   }

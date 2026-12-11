@@ -992,6 +992,53 @@ class CrystalLexerTest {
         assertEquals("After {% end %} must return to restartable state 0", 0, states[doneIdx].third)
     }
 
+    @Test
+    fun testInterpolationKeywordsAndSelfQuestionBoundary() {
+        val keywordCases = listOf(
+            "\"#{self}\"" to (CrystalTypes.SELF to "self"),
+            "\"#{true}\"" to (CrystalTypes.TRUE to "true"),
+            "\"#{false}\"" to (CrystalTypes.FALSE to "false"),
+            "\"#{nil}\"" to (CrystalTypes.NIL to "nil"),
+            "\"#{super}\"" to (CrystalTypes.SUPER to "super"),
+            "\"#{previous_def}\"" to (CrystalTypes.PREVIOUS_DEF to "previous_def"),
+            "\"#{x.is_a?(Int32)}\"" to (CrystalTypes.IS_A to "is_a?"),
+            "\"#{x.responds_to?(:size)}\"" to (CrystalTypes.RESPONDS_TO to "responds_to?"),
+            "\"#{[1] of Int32}\"" to (CrystalTypes.OF to "of"),
+            "\"#{typeof(x)}\"" to (CrystalTypes.TYPEOF to "typeof"),
+            "\"#{sizeof(Int32)}\"" to (CrystalTypes.SIZEOF to "sizeof"),
+            "\"#{pointerof(@x)}\"" to (CrystalTypes.POINTEROF to "pointerof"),
+            "\"#{uninitialized Int32}\"" to (CrystalTypes.UNINITIALIZED to "uninitialized"),
+            "\"#{return 1}\"" to (CrystalTypes.RETURN to "return"),
+            "\"#{break}\"" to (CrystalTypes.BREAK to "break"),
+            "\"#{next}\"" to (CrystalTypes.NEXT to "next"),
+            "\"#{yield}\"" to (CrystalTypes.YIELD to "yield"),
+            "\"#{if a then b elsif c else d end}\"" to (CrystalTypes.ELSE to "else"),
+            "\"#{case x when 1 then 2 end}\"" to (CrystalTypes.CASE to "case"),
+            "\"#{begin 1 ensure 2 end}\"" to (CrystalTypes.ENSURE to "ensure"),
+        )
+        for ((input, expected) in keywordCases) {
+            val match = nonWhitespaceTokens(input).firstOrNull { it.second == expected.second }
+            assertNotNull("Expected '${expected.second}' in '$input'", match)
+            assertEquals("Token type for '${expected.second}' in '$input'", expected.first, match?.first)
+        }
+
+        // `self?` and excluded callee-sensitive keywords (`nil?`, `as`, `as?`) must stay IDENTIFIER.
+        val identifierCases = listOf(
+            "\"#{self?}\"" to "self?",
+            "\"#{x.nil?}\"" to "nil?",
+            "\"#{x.as(Int32)}\"" to "as",
+            "\"#{x.as?(Int32)}\"" to "as?",
+            "\"#{nil?}\"" to "nil?",
+            "\"#{as}\"" to "as",
+            "\"#{as?}\"" to "as?",
+        )
+        for ((input, text) in identifierCases) {
+            val match = nonWhitespaceTokens(input).firstOrNull { it.second == text }
+            assertNotNull("Expected '$text' in '$input'", match)
+            assertEquals("'$text' in '$input' must lex as IDENTIFIER", CrystalTypes.IDENTIFIER, match?.first)
+        }
+    }
+
     private data class AdapterToken(
         val first: IElementType,
         val second: String,

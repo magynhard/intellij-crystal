@@ -1000,6 +1000,38 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   "end"                { return CrystalTypes.END; }
   "rescue"             { return CrystalTypes.RESCUE; }
   "require"            { return CrystalTypes.REQUIRE; }
+  // Primary, literal, callee, and expression keywords valid inside interpolations.
+  // Strictly exclude "nil?", "as", "as?" because Crystal.bnf intentionally
+  // excludes NIL_QUESTION, AS, AS_QUESTION from call_callee / bare_call_callee.
+  "else"               { return CrystalTypes.ELSE; }
+  "elsif"              { return CrystalTypes.ELSIF; }
+  "then"               { return CrystalTypes.THEN; }
+  "begin"              { return CrystalTypes.BEGIN; }
+  "ensure"             { return CrystalTypes.ENSURE; }
+  "case"               { return CrystalTypes.CASE; }
+  "when"               { return CrystalTypes.WHEN; }
+  "in"                 { return CrystalTypes.IN; }
+  "of"                 { return CrystalTypes.OF; }
+  "self"               { return CrystalTypes.SELF; }
+  "true"               { return CrystalTypes.TRUE; }
+  "false"              { return CrystalTypes.FALSE; }
+  "nil"                { return CrystalTypes.NIL; }
+  "super"              { return CrystalTypes.SUPER; }
+  "previous_def"       { return CrystalTypes.PREVIOUS_DEF; }
+  "is_a?"              { return CrystalTypes.IS_A; }
+  "responds_to?"       { return CrystalTypes.RESPONDS_TO; }
+  "typeof"             { return CrystalTypes.TYPEOF; }
+  "sizeof"             { return CrystalTypes.SIZEOF; }
+  "instance_sizeof"    { return CrystalTypes.INSTANCE_SIZEOF; }
+  "alignof"            { return CrystalTypes.ALIGNOF; }
+  "instance_alignof"   { return CrystalTypes.INSTANCE_ALIGNOF; }
+  "pointerof"          { return CrystalTypes.POINTEROF; }
+  "offsetof"           { return CrystalTypes.OFFSETOF; }
+  "uninitialized"      { return CrystalTypes.UNINITIALIZED; }
+  "return"             { return CrystalTypes.RETURN; }
+  "break"              { return CrystalTypes.BREAK; }
+  "next"               { return CrystalTypes.NEXT; }
+  "yield"              { return CrystalTypes.YIELD; }
   {IDENTIFIER}         { return CrystalTypes.IDENTIFIER; }
   {CONSTANT}           { return CrystalTypes.CONSTANT; }
   {INSTANCE_VAR}       { return CrystalTypes.INSTANCE_VAR; }
