@@ -3714,4 +3714,137 @@ class CrystalArgumentCountInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    // ==================== R1.1 Reopened record + custom self.new ====================
+
+    fun testReopenedRecordWithCustomSelfNewAcceptsBothCustomAndSynthesizedOverloads() {
+        myFixture.configureByText("token.cr", """
+            class Object
+            end
+            struct Value < Object
+            end
+            abstract struct Struct < Value
+            end
+            record DelimiterState,
+              kind : Symbol,
+              nest : Int32,
+              end : Char,
+              open_count : Int32 = 0,
+              payload
+
+            struct DelimiterState
+              def self.new(kind : Symbol, nest : Int32, end_char : Char)
+                new(kind, nest, end_char, 0, nil)
+              end
+
+              def self.new(kind : Symbol, end_char : Char)
+                new(kind, 0, end_char, 0, nil)
+              end
+            end
+
+            DelimiterState.new(:string, '"')
+            DelimiterState.new(:string, 1, '"')
+            DelimiterState.new(:heredoc, 0, '>', 1, "EOF")
+            DelimiterState.<error descr="Missing required argument(s): 'end_char'">new</error>(:string)
+            DelimiterState.new(:string, 0, <error descr="Too many arguments: expected at most 2, got 6">'>'</error>, <error descr="Too many arguments: expected at most 2, got 6">1</error>, <error descr="Too many arguments: expected at most 2, got 6">"EOF"</error>, <error descr="Too many arguments: expected at most 2, got 6">99</error>)
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R1.2 Receiver-less `new` ====================
+
+    fun testBareNewInsideExplicitReceiverMethodUsesOwnerConstructorNotGlobalNew() {
+        myFixture.addFileToProject("pull_parser.cr", """
+            class PullParser
+              def initialize(input : String)
+              end
+            end
+        """.trimIndent())
+        myFixture.configureByText("from_json.cr", """
+            require "./pull_parser"
+
+            class Array(T)
+              def initialize
+              end
+              def initialize(size : Int32, value : T)
+              end
+            end
+
+            def Array.from_json(pull : PullParser)
+              ary = new
+              ary2 = new(4, 0)
+              new(1, 2, <error descr="Too many arguments: expected at most 2, got 3">3</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testBareNewInsideSelfNewAndConstantInitializerUsesOwnerConstructor() {
+        myFixture.configureByText("location.cr", """
+            class PullParser
+              def initialize(input : String, strict : Bool)
+              end
+            end
+            class Location
+              UTC = new("UTC")
+              BAD = <error descr="Missing required argument(s): 'name'">new</error>()
+
+              def initialize(@name : String)
+              end
+
+              def self.from_default
+                new("default")
+              end
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== Round 3: Object polymorphic bare new & cross-file private top-level ====================
+
+    fun testPolymorphicBareNewInsideObjectFromJsonDoesNotReportAgainstObjectNew() {
+        myFixture.configureByText("from_json.cr", """
+            class Object
+              def initialize
+              end
+            end
+
+            class PullParser
+            end
+
+            def Object.from_json(pull : PullParser)
+              new(pull)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testArgumentlessImplicitSelfCallIgnoresCrossFilePrivateTopLevelWhileVisibleTopLevelStillWarns() {
+        myFixture.addFileToProject("other.cr", """
+            private def parse_scalar(ctx, node, type)
+            end
+
+            def need_arg(x)
+            end
+        """.trimIndent())
+        myFixture.configureByText("parser.cr", """
+            require "./other"
+
+            module YAML
+              class Parser
+                protected def parse_scalar
+                end
+
+                def parse_node
+                  parse_scalar
+                end
+              end
+            end
+
+            def caller
+              <error descr="Missing required argument(s): 'x'">need_arg</error>
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

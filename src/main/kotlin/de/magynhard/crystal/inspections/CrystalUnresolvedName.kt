@@ -1,11 +1,16 @@
 package de.magynhard.crystal.inspections
 
+import com.intellij.openapi.vfs.VfsUtilCore
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiNameIdentifierOwner
+import com.intellij.psi.PsiPolyVariantReference
 import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.util.PsiTreeUtil
+import de.magynhard.crystal.analysis.CrystalConstructorResolution
 import de.magynhard.crystal.analysis.CrystalReceiverMode
 import de.magynhard.crystal.analysis.CrystalEffectiveSourceSet
 import de.magynhard.crystal.analysis.CrystalRequireGraphService
@@ -19,6 +24,8 @@ import de.magynhard.crystal.completion.CrystalTypeCompletionProvider
 import de.magynhard.crystal.lexer.CrystalTokenTypes
 import de.magynhard.crystal.navigation.CrystalAccessorCoupling
 import de.magynhard.crystal.psi.*
+import de.magynhard.crystal.sdk.CrystalStdlibResolver
+import de.magynhard.crystal.sdk.CrystalStdlibRoots
 import de.magynhard.crystal.stubs.CrystalIndexService
 
 /**
@@ -99,6 +106,10 @@ object CrystalUnresolvedName {
         if (resolvesThroughReference(context)) return null
         if (name in PRELUDE_MACROS || hasMacro(name, context)) return null
 
+        if (name == "new") {
+            return unresolvedBareNewKind(context)
+        }
+
         // An implicit-self call inside a macro-uncertain type may still bind
         // to a macro-generated member: silence unless the enclosing type's
         // named-method collection for this name is complete.
@@ -119,6 +130,7 @@ object CrystalUnresolvedName {
     fun isUnresolvedConstant(name: String, context: PsiElement): UnresolvedKind? {
         if (CrystalMacroContext.isInterpolatedName(context)) return null
         if (isBaselineConstant(name, context)) return null
+        if (isFlagsEnumConstant(name, context)) return null
         if (resolvesThroughReference(context)) return null
         return declaredConstantKind(name, context)
     }
@@ -143,6 +155,7 @@ object CrystalUnresolvedName {
      * never warn.
      */
     private fun declaredConstantKind(name: String, context: PsiElement): UnresolvedKind? {
+        if (isFlagsEnumConstant(name, context)) return null
         if (hasSameFileConstantAssignment(context, name)) return null
         if (hasVisibleRecord(name, context)) return null
         if (hasSameFileAlias(name, context)) return null
@@ -250,6 +263,7 @@ object CrystalUnresolvedName {
      */
     fun dotCallFlagElement(access: CrystalDotCallAccess): Pair<PsiElement, UnresolvedKind>? {
         val call = CrystalCallExtractor.extractDotCall(access) ?: return null
+        if (CrystalDotCallTargetResolver.hasInterpolatedMethodName(access)) return null
         val nameElement = call.methodNameElement
         val nameType = nameElement.node?.elementType
         if (nameType != CrystalTypes.IDENTIFIER && nameType != CrystalTypes.CONSTANT) return null
@@ -265,12 +279,23 @@ object CrystalUnresolvedName {
             // also as DOT receivers and without a configured SDK — same
             // lens as rootFlagElement.
             if (isBaselineConstant(simpleName, access)) return null
+            if (isFlagsEnumConstant(cleanRoot, access)) return null
             // A method-local type parameter has no concrete method set before specialization.
             if (CrystalForallBinding.findPathRootDeclaration(cleanRoot, access) != null) return null
-            // FFI aliases have dedicated PSI, not ordinary alias-index entries.
+            // FFI aliases and member types have dedicated PSI, not ordinary alias-index entries.
             // Reuse exact library-member lookup, including conditional declarations.
-            // Their method sets remain unjudgeable without unwrapping the alias.
-            if (CrystalFfiTypeResolver.resolve(cleanRoot, access)?.any { it is CrystalTypeAliasLib } == true) {
+            // Their method sets remain unjudgeable without unwrapping the member.
+            if (CrystalFfiTypeResolver.resolve(cleanRoot, access)?.any {
+                    it is CrystalTypeAliasLib ||
+                        it is CrystalLibTypeAlias ||
+                        it is CrystalLibStructDefinition ||
+                        it is CrystalLibUnionDefinition ||
+                        it is CrystalEnumDefinition
+                } == true
+            ) {
+                return null
+            }
+            if (cleanRoot.removePrefix("::").startsWith("LibC::") && isLibCExcludedFromIndexing(access)) {
                 return null
             }
             // Aliases are indexed type declarations (alias index): a visible
@@ -312,6 +337,10 @@ object CrystalUnresolvedName {
             if (root != null &&
                 receiverMacros(call.methodName, root.removePrefix("::"), access).isNotEmpty()
             ) {
+                return null
+            }
+            val distRoot = findCrystalDistributionRoot(access)
+            if (distRoot != null && isDistributionNumberReopeningMethod(call, access, distRoot)) {
                 return null
             }
             return nameElement to UnresolvedKind.UNKNOWN
@@ -382,12 +411,200 @@ object CrystalUnresolvedName {
     private fun resolvesThroughReference(context: PsiElement): Boolean {
         return try {
             val ref = context.reference ?: context.parent?.reference ?: return false
+            if ((ref as? PsiPolyVariantReference)?.multiResolve(false)?.any { it.isValidResult } == true) {
+                return true
+            }
             ref.resolve() != null
         } catch (_: Throwable) {
             // A broken index entry must silence, never warn.
             true
         }
     }
+
+    private fun unresolvedBareNewKind(context: PsiElement): UnresolvedKind? {
+        val staticOwner = staticConstructorOwnerQualifiedName(context)
+        if (staticOwner != null) {
+            val session = CrystalTypeSetResolver.session(context)
+            return when (val resolution = session.resolveConstructor(staticOwner, context)) {
+                is CrystalConstructorResolution.Incomplete,
+                is CrystalConstructorResolution.Abstract,
+                is CrystalConstructorResolution.Implicit,
+                is CrystalConstructorResolution.Methods,
+                is CrystalConstructorResolution.Record,
+                -> null
+                is CrystalConstructorResolution.Unavailable -> {
+                    val collection = session.collectNamedMethods(
+                        resolution.identity,
+                        CrystalReceiverMode.STATIC,
+                        "new",
+                        actualSelf = true,
+                        includeModuleEdges = false,
+                    )
+                    if (!collection.complete || collection.methods.isNotEmpty()) return null
+                    if (!visibilityKnown(context)) return null
+                    UnresolvedKind.UNKNOWN
+                }
+            }
+        }
+        if (!isEnclosingTypeCompleteFor(context, "new")) return null
+        if (!visibilityKnown(context)) return null
+        return UnresolvedKind.UNKNOWN
+    }
+
+    private fun isFlagsEnumConstant(name: String, context: PsiElement): Boolean {
+        if (name != "None" && name != "All") return false
+        val enclosingEnum = PsiTreeUtil.getParentOfType(context, CrystalEnumDefinition::class.java)
+        if (enclosingEnum != null && hasFlagsAnnotation(enclosingEnum)) return true
+        val owner = CrystalPsiUtils.callSiteOwnerQualifiedName(context)
+        return owner == "Enum" && isInsideMacroControl(context)
+    }
+
+    private fun hasFlagsAnnotation(enumDef: CrystalEnumDefinition): Boolean {
+        var sibling = enumDef.prevSibling
+        while (sibling != null) {
+            when {
+                sibling is PsiWhiteSpace ||
+                    sibling is PsiComment ||
+                    sibling.node?.elementType == CrystalTypes.NEWLINE ||
+                    sibling.node?.elementType == CrystalTypes.SEMICOLON -> sibling = sibling.prevSibling
+                sibling is CrystalAnnotationUsage -> {
+                    if (sibling.typePath.text.trim().removePrefix("::") == "Flags") return true
+                    sibling = sibling.prevSibling
+                }
+                else -> break
+            }
+        }
+        return false
+    }
+
+    private fun isInsideMacroControl(context: PsiElement): Boolean {
+        var current: com.intellij.lang.ASTNode? = context.node
+        while (current != null) {
+            val parent = current.treeParent ?: return false
+            val parentPsi = parent.psi
+            if (parentPsi is CrystalStatementList ||
+                parentPsi is CrystalClassBody ||
+                parentPsi is CrystalEnumBody ||
+                parentPsi is CrystalLibBody ||
+                parentPsi is PsiFile
+            ) {
+                var depth = 0
+                var child = parent.firstChildNode
+                while (child != null && child !== current) {
+                    val macroControl = when {
+                        child.elementType == CrystalTypes.MACRO_CONTROL -> child
+                        child.psi is CrystalStatement -> child.findChildByType(CrystalTypes.MACRO_CONTROL)
+                        else -> null
+                    }
+                    if (macroControl != null) {
+                        val keyword = macroControl.text.removePrefix("{%").removeSuffix("%}")
+                            .trim().takeWhile { !it.isWhitespace() }
+                        depth = when (keyword) {
+                            "end" -> (depth - 1).coerceAtLeast(0)
+                            "if", "unless", "for", "case", "begin" -> depth + 1
+                            else -> depth
+                        }
+                    }
+                    child = child.treeNext
+                }
+                if (depth > 0) return true
+            }
+            current = parent
+        }
+        return false
+    }
+
+    internal fun isInsideCrystalDistributionSource(context: PsiElement): Boolean =
+        findCrystalDistributionRoot(context) != null
+
+    private fun findCrystalDistributionRoot(context: PsiElement): VirtualFile? {
+        val file = context.containingFile?.originalFile?.virtualFile ?: return null
+        var dir = file.parent
+        var steps = 0
+        while (dir != null && steps < 32) {
+            if (isCrystalDistributionDir(dir)) return dir
+            val src = dir.findChild("src")?.takeIf { it.isDirectory }
+            if (src != null && isCrystalDistributionDir(src)) return src
+            dir = dir.parent
+            steps++
+        }
+        return null
+    }
+
+    private fun isCrystalDistributionDir(dir: VirtualFile): Boolean =
+        dir.findChild("prelude.cr") != null && dir.findChild("number.cr") != null
+
+    private fun isLibCExcludedFromIndexing(context: PsiElement): Boolean {
+        val root = CrystalStdlibResolver.cachedStdlibPath(context.project)
+            ?: findCrystalDistributionRoot(context)
+            ?: return false
+        return CrystalStdlibRoots.excludedDirectories(root).any {
+            it.name.equals("lib_c", ignoreCase = true)
+        }
+    }
+
+    private fun isDistributionNumberReopeningMethod(
+        call: DotCallDescriptor,
+        access: CrystalDotCallAccess,
+        distRoot: VirtualFile,
+    ): Boolean {
+        val session = CrystalTypeSetResolver.session(access)
+        val normalized = CrystalReceiverExpression.normalize(call.receiver)
+        val receiverType = CrystalExactReceiverTypeResolver.resolve(normalized, access, session)
+            ?: return false
+        val identity = CrystalTypeIdentity(receiverType.simpleName, receiverType.qualifiedName)
+        val isInt = receiverType.qualifiedName in INT_REACHABLE_TYPES ||
+            session.reachesConstantOwner(identity, "Int")
+        val isFloat = receiverType.qualifiedName in FLOAT_REACHABLE_TYPES ||
+            session.reachesConstantOwner(identity, "Float")
+        val isNumber = receiverType.qualifiedName == "Number" ||
+            isInt ||
+            isFloat ||
+            session.reachesConstantOwner(identity, "Number")
+        if (!isNumber) return false
+
+        val stdlibRoot = CrystalStdlibResolver.cachedStdlibPath(access.project)
+        val distributionOwners = try {
+            CrystalIndexService.findMethods(call.methodName, access.project, allScope(access))
+                .asSequence()
+                .filter { !CrystalPsiUtils.isSelfMethod(it) && isInCrystalDistributionOrStdlib(it, distRoot, stdlibRoot) }
+                .mapNotNull { it.stub?.ownerQualifiedName ?: CrystalPsiUtils.methodOwnerQualifiedName(it) }
+                .filter { it == "Number" || it == "Int" || it == "Float" }
+                .toSet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+        if ("Number" in distributionOwners) return true
+        return when {
+            isInt -> "Int" in distributionOwners
+            isFloat -> "Float" in distributionOwners
+            receiverType.qualifiedName == "Number" ->
+                "Int" in distributionOwners && "Float" in distributionOwners
+            else -> false
+        }
+    }
+
+    private fun isInCrystalDistributionOrStdlib(
+        element: PsiElement,
+        distRoot: VirtualFile,
+        stdlibRoot: VirtualFile?,
+    ): Boolean {
+        val vf = element.containingFile?.originalFile?.virtualFile ?: return false
+        if (VfsUtilCore.isAncestor(distRoot, vf, false)) return true
+        if (stdlibRoot != null && VfsUtilCore.isAncestor(stdlibRoot, vf, false)) return true
+        return findCrystalDistributionRoot(element) != null
+    }
+
+    private val INT_REACHABLE_TYPES = setOf(
+        "Int",
+        "Int8", "Int16", "Int32", "Int64", "Int128",
+        "UInt8", "UInt16", "UInt32", "UInt64", "UInt128",
+    )
+
+    private val FLOAT_REACHABLE_TYPES = setOf(
+        "Float",
+        "Float32", "Float64",
+    )
 
     private fun hasIndexedType(name: String, context: PsiElement): Boolean {
         return try {
@@ -630,7 +847,7 @@ object CrystalUnresolvedName {
                         if (enumDeclarations.any { decl ->
                                 decl.enumBody?.enumConstantList.orEmpty().any { constant ->
                                     constant.node.findChildByType(CrystalTypes.CONSTANT)?.text == memberName
-                                }
+                                } || (hasFlagsAnnotation(decl) && (memberName == "None" || memberName == "All"))
                             }
                         ) {
                             return true

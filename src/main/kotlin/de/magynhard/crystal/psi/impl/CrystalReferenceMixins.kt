@@ -19,11 +19,12 @@ import de.magynhard.crystal.psi.*
 
 private fun createCrystalReference(element: PsiElement): CrystalReference? {
     if (CrystalMacroContext.isInterpolatedName(element)) return null
-    // Skip if part of a definition name
+    // Skip if part of a definition name (constant/expression value RHS inside
+    // CrystalConstantAssignment still needs a reference, e.g. `UTC = new("UTC")`).
     val parent = element.parent
     if (parent is CrystalNamedElement) return null
     val grandParent = parent?.parent
-    if (grandParent is CrystalNamedElement) return null
+    if (grandParent is CrystalNamedElement && parent !is CrystalExpression) return null
 
     val identNode = element.node.findChildByType(CrystalTypes.IDENTIFIER)
         ?: element.node.findChildByType(CrystalTypes.CONSTANT)

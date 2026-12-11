@@ -123,15 +123,38 @@ class CrystalArgumentCountInspection : LocalInspectionTool() {
         // below determines which declarations can participate in this call.
         val scope = GlobalSearchScope.allScope(project)
         val methodName = methodNameElement.text
-        // Require-graph visibility: a top-level method in an unrelated file is NOT
-        // callable here — crystal would report `undefined local variable or method`.
-        var methods = CrystalRequireVisibility.visibleMethods(
-            CrystalIndexService.findTopLevelMethods(methodName, project, scope), reference
-        )
-        if (methods.isEmpty()) return
 
         val crystalReference = reference.reference as? CrystalReference
         if (crystalReference?.resolveLocalDeclaration() != null) return
+
+        if (methodName == "new") {
+            checkBareNew(reference, emptyList(), methodNameElement, holder)
+            return
+        }
+
+        // Require-graph visibility: a top-level method in an unrelated file is NOT
+        // callable here — crystal would report `undefined local variable or method`.
+        val methods = CrystalRequireVisibility.callableUnqualified(
+            CrystalRequireVisibility.visibleMethods(
+                CrystalIndexService.findTopLevelMethods(methodName, project, scope), reference
+            ),
+            reference,
+        ).filterNot { isOtherFilePrivateTopLevelMethod(it, reference) }
+        if (methods.isEmpty()) return
+        if (CrystalPsiUtils.callSiteOwnerQualifiedName(reference) != null) {
+            val ownerZeroArgMatch = CrystalRequireVisibility.callableUnqualified(
+                CrystalRequireVisibility.visibleMethods(
+                    CrystalIndexService.findMethods(methodName, project, scope).toList(), reference
+                ),
+                reference,
+            ).any { method ->
+                val owner = method.stub?.ownerQualifiedName ?: CrystalPsiUtils.methodOwnerQualifiedName(method)
+                owner != null &&
+                    !CrystalPsiUtils.isSelfMethod(method) &&
+                    evaluateOverload(methodAritySignature(method.parameterList), 0, 0, emptySet()).isValid
+            }
+            if (ownerZeroArgMatch) return
+        }
 
         if (CrystalIndexService.findTypes(methodName, project, scope).isNotEmpty()) return
         // Same-name macros (stdlib ones included) may capture the call: methods
@@ -148,14 +171,21 @@ class CrystalArgumentCountInspection : LocalInspectionTool() {
     }
 
     private fun checkCall(callExpr: PsiElement, holder: ProblemsHolder) {
+        val methodName = CrystalCallExtractor.extractMethodName(callExpr) ?: return
         // Skip if the method name resolves to a local variable or parameter.
         // This prevents false positives when a bare call like "count + 87" is parsed
         // as method_call_expression(count, +87) due to binary_op_lookahead not catching
         // operators followed by literals. The parameter shadows any same-named method.
-        val resolvedRef = callExpr.reference?.resolve()
-        if (resolvedRef != null && resolvedRef !is CrystalMethodDefinition) return
+        // Note: bare `new` may resolve to a class/struct/record constructor target,
+        // so only local declarations shadow it.
+        val crystalRef = callExpr.reference as? CrystalReference
+        if (methodName == "new") {
+            if (crystalRef?.resolveLocalDeclaration() != null) return
+        } else {
+            val resolvedRef = callExpr.reference?.resolve()
+            if (resolvedRef != null && resolvedRef !is CrystalMethodDefinition) return
+        }
 
-        val methodName = CrystalCallExtractor.extractMethodName(callExpr) ?: return
         val arguments = extractArguments(callExpr)
 
         // A macro-spliced argument (`{{ … }}`) makes the arity unknowable before
@@ -167,6 +197,15 @@ class CrystalArgumentCountInspection : LocalInspectionTool() {
 
         val methodNameElement = CrystalCallExtractor.findMethodNameElement(callExpr) ?: return
 
+        // An unqualified `new` in a static constructor context resolves through
+        // the shared exact constructor pool — explicit `def self.new` overloads
+        // plus implicit initializer forwarders, including inherited ones — and
+        // must never fall back to global `findMethods("new")`.
+        if (methodName == "new") {
+            checkBareNew(callExpr, arguments, methodNameElement, holder)
+            return
+        }
+
         val project = callExpr.project
         val scope = GlobalSearchScope.allScope(project)
         // Require-graph visibility: methods from files this call cannot see must
@@ -177,47 +216,6 @@ class CrystalArgumentCountInspection : LocalInspectionTool() {
             ),
             callExpr,
         )
-
-
-        // An unqualified `new` inside a type resolves through the shared exact
-        // constructor pool — explicit `def self.new` overloads plus implicit
-        // initializer forwarders, including inherited ones — exactly like the
-        // DOT-call path. The plain method index only contains written `new`
-        // definitions, so a forwarding call such as `def self.new(context,
-        // exception)` calling `new(exception, ... 10 args)` against an inherited
-        // initializer was measured against the two-parameter forwarder alone.
-        if (methodName == "new") {
-            val enclosingType = CrystalPsiUtils.getEnclosingType(callExpr)
-            val qualifiedName = enclosingType?.let(CrystalPsiUtils::buildQualifiedName)
-            if (qualifiedName != null) {
-                val identity = de.magynhard.crystal.analysis.CrystalTypeIdentity(
-                    qualifiedName.substringAfterLast("::"),
-                    qualifiedName,
-                )
-                val session = de.magynhard.crystal.analysis.CrystalTypeSetResolver.session(callExpr)
-                when (val resolution = session.resolveConstructor(identity)) {
-                    is de.magynhard.crystal.analysis.CrystalConstructorResolution.Methods -> {
-                        checkArgumentCount(resolution.methods, arguments, methodNameElement, holder)
-                        return
-                    }
-                    is de.magynhard.crystal.analysis.CrystalConstructorResolution.Record -> {
-                        val fieldArguments = CrystalPsiUtils.recordFieldArguments(resolution.recordDefinition)
-                        if (fieldArguments.isNotEmpty()) {
-                            checkRecordArguments(extractRecordFields(fieldArguments), arguments, methodNameElement, holder)
-                        }
-                        return
-                    }
-                    is de.magynhard.crystal.analysis.CrystalConstructorResolution.Implicit -> {
-                        checkImplicitConstructorArguments(arguments, methodNameElement, holder)
-                        return
-                    }
-                    is de.magynhard.crystal.analysis.CrystalConstructorResolution.Abstract,
-                    is de.magynhard.crystal.analysis.CrystalConstructorResolution.Incomplete,
-                    -> return
-                    is de.magynhard.crystal.analysis.CrystalConstructorResolution.Unavailable -> Unit
-                }
-            }
-        }
 
         val macros = callableMacros(methodName, callExpr)
         if (methods.isEmpty()) {
@@ -256,6 +254,76 @@ class CrystalArgumentCountInspection : LocalInspectionTool() {
         }
 
         checkArgumentCount(methods, arguments, methodNameElement, holder)
+    }
+
+    private fun checkBareNew(
+        element: PsiElement,
+        arguments: List<ArgumentInfo>,
+        methodNameElement: PsiElement,
+        holder: ProblemsHolder,
+    ) {
+        val session = de.magynhard.crystal.analysis.CrystalTypeSetResolver.session(element)
+        val staticOwner = staticConstructorOwnerQualifiedName(element)
+        if (staticOwner != null) {
+            // Polymorphic bare `new` inside `def Object.*` dispatches to the concrete
+            // subclass at runtime (`Int32.new`, `Array.new`, ...), never `Object.new`.
+            if (staticOwner == "Object") return
+            when (val resolution = session.resolveConstructor(staticOwner, element)) {
+                is de.magynhard.crystal.analysis.CrystalConstructorResolution.Methods ->
+                    checkArgumentCount(resolution.methods, arguments, methodNameElement, holder)
+                is de.magynhard.crystal.analysis.CrystalConstructorResolution.Record -> {
+                    val fieldArguments = CrystalPsiUtils.recordFieldArguments(resolution.recordDefinition)
+                    if (fieldArguments.isNotEmpty()) {
+                        checkRecordArguments(extractRecordFields(fieldArguments), arguments, methodNameElement, holder)
+                    }
+                }
+                is de.magynhard.crystal.analysis.CrystalConstructorResolution.Implicit ->
+                    checkImplicitConstructorArguments(arguments, methodNameElement, holder)
+                is de.magynhard.crystal.analysis.CrystalConstructorResolution.Abstract,
+                is de.magynhard.crystal.analysis.CrystalConstructorResolution.Incomplete,
+                is de.magynhard.crystal.analysis.CrystalConstructorResolution.Unavailable,
+                -> Unit
+            }
+            return
+        }
+        val callSiteOwner = CrystalPsiUtils.callSiteOwnerQualifiedName(element) ?: return
+        val enclosingMethod = PsiTreeUtil.getParentOfType(element, CrystalMethodDefinition::class.java)
+        val mode = if (enclosingMethod?.let(CrystalPsiUtils::isSelfMethod) == true) {
+            de.magynhard.crystal.analysis.CrystalReceiverMode.STATIC
+        } else {
+            de.magynhard.crystal.analysis.CrystalReceiverMode.INSTANCE
+        }
+        val identity = de.magynhard.crystal.analysis.CrystalTypeIdentity(
+            callSiteOwner.substringAfterLast("::"),
+            callSiteOwner,
+        )
+        val collection = session.collectNamedMethods(identity, mode, "new")
+        if (collection.complete && collection.methods.isNotEmpty()) {
+            checkArgumentCount(collection.methods, arguments, methodNameElement, holder)
+        }
+    }
+
+    private fun isOtherFilePrivateTopLevelMethod(method: CrystalMethodDefinition, context: PsiElement): Boolean {
+        val methodFile = method.containingFile?.originalFile
+        val contextFile = context.containingFile?.originalFile
+        if (methodFile != null && contextFile != null) {
+            val methodVf = methodFile.virtualFile
+            val contextVf = contextFile.virtualFile
+            if (methodVf != null && contextVf != null) {
+                if (methodVf == contextVf) return false
+            } else if (methodFile == contextFile) {
+                return false
+            }
+        }
+        val modifier = method.parent as? CrystalVisibilityModifier ?: return false
+        var child = modifier.node.firstChildNode
+        while (child != null) {
+            val type = child.elementType
+            if (type == CrystalTypes.PRIVATE) return true
+            if (type != com.intellij.psi.TokenType.WHITE_SPACE) return false
+            child = child.treeNext
+        }
+        return false
     }
 
     private fun checkDotCall(access: CrystalDotCallAccess, holder: ProblemsHolder) {

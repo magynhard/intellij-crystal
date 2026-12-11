@@ -1,17 +1,21 @@
 package de.magynhard.crystal.psi
 
 import com.intellij.openapi.util.TextRange
+import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.psi.*
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.util.PsiTreeUtil
+import de.magynhard.crystal.analysis.CrystalConstructorResolution
 import de.magynhard.crystal.analysis.CrystalRequireGraphService
 import de.magynhard.crystal.analysis.CrystalEffectiveSourceSet
 import de.magynhard.crystal.analysis.CrystalRequireVisibility
+import de.magynhard.crystal.analysis.CrystalStaticDeclarations
 import de.magynhard.crystal.analysis.CrystalTypeSetResolver
 import de.magynhard.crystal.analysis.CrystalTypeResolutionSession
 import de.magynhard.crystal.analysis.CrystalTypeIdentity
 import de.magynhard.crystal.analysis.CrystalReceiverMode
 import de.magynhard.crystal.completion.CrystalCompletionHelper
+import de.magynhard.crystal.sdk.CrystalStdlibResolver
 import de.magynhard.crystal.stubs.CrystalIndexService
 
 /**
@@ -45,7 +49,56 @@ class CrystalReference(
                 return targets.map { PsiElementResolveResult(it) }.toTypedArray()
             }
         }
+        if (name == "new" && !CrystalMacroContext.isInMacroContext(element)) {
+            return resolveNewTargets().map { PsiElementResolveResult(it) }.toTypedArray()
+        }
         return listOfNotNull(resolveOrdinaryDeclaration()).map { PsiElementResolveResult(it) }.toTypedArray()
+    }
+
+    private fun resolveNewTargets(): List<PsiElement> {
+        resolveLocalDeclaration()?.let { return listOf(it) }
+        val sources = CrystalRequireGraphService.getInstance(element.project).effectiveSources(element)
+        if (sources.files.isEmpty()) return emptyList()
+        val session = CrystalTypeSetResolver.session(element)
+        val staticOwner = staticConstructorOwnerQualifiedName(element)
+        if (staticOwner != null) {
+            return when (val resolution = session.resolveConstructor(staticOwner, element)) {
+                is CrystalConstructorResolution.Methods -> resolution.methods
+                is CrystalConstructorResolution.Record -> listOf(resolution.recordDefinition)
+                is CrystalConstructorResolution.Implicit -> session.findExactTypeDeclarations(resolution.identity)
+                is CrystalConstructorResolution.Unavailable -> {
+                    val collection = session.collectNamedMethods(
+                        resolution.identity,
+                        CrystalReceiverMode.STATIC,
+                        "new",
+                        actualSelf = true,
+                        includeModuleEdges = false,
+                    )
+                    if (collection.complete) collection.methods else emptyList()
+                }
+                is CrystalConstructorResolution.Abstract,
+                is CrystalConstructorResolution.Incomplete,
+                -> emptyList()
+            }
+        }
+        val callSiteOwner = CrystalPsiUtils.callSiteOwnerQualifiedName(element)
+        if (callSiteOwner != null) {
+            val enclosingMethod = PsiTreeUtil.getParentOfType(element, CrystalMethodDefinition::class.java)
+            val mode = if (enclosingMethod?.let(CrystalPsiUtils::isSelfMethod) == true) {
+                CrystalReceiverMode.STATIC
+            } else {
+                CrystalReceiverMode.INSTANCE
+            }
+            val identity = CrystalTypeIdentity(callSiteOwner.substringAfterLast("::"), callSiteOwner)
+            val collection = session.collectNamedMethods(identity, mode, "new")
+            return if (collection.complete) collection.methods else emptyList()
+        }
+        return CrystalIndexService.findTopLevelMethods("new", element.project, scope())
+            .filter {
+                sources.contains(it) &&
+                    !CrystalPsiUtils.isSelfMethod(it) &&
+                    CrystalPsiUtils.methodOwnerQualifiedName(it) == null
+            }
     }
 
     private fun resolveOrdinaryDeclaration(): PsiElement? {
@@ -106,6 +159,10 @@ class CrystalReference(
             if (constants.isNotEmpty()) return deterministicConstant(constants, element)
         }
 
+        if (name == "new") {
+            return resolveNewTargets().firstOrNull()
+        }
+
         val methods = CrystalIndexService.findMethods(name, element.project, scope())
             .filter { sources.contains(it) }
         if (methods.isNotEmpty()) return deterministicCandidate(methods)
@@ -115,7 +172,22 @@ class CrystalReference(
         // Resolve the occurrence to the coupled accessor argument so rename
         // and highlight treat the bare call as a family trigger; real
         // methods, locals and macro shapes keep their precedence above.
-        return resolveToAccessorArg(session)
+        resolveToAccessorArg(session)?.let { return it }
+        return resolveToSyntheticMember(session)
+    }
+
+    private fun resolveToSyntheticMember(session: CrystalTypeResolutionSession): PsiElement? {
+        val owner = CrystalPsiUtils.callSiteOwnerQualifiedName(element) ?: return null
+        val method = PsiTreeUtil.getParentOfType(element, CrystalMethodDefinition::class.java)
+        if (method?.let(CrystalPsiUtils::isSelfMethod) == true) return null
+        val identity = CrystalTypeIdentity(owner.substringAfterLast("::"), owner)
+        val isEnum = session.findExactTypeDeclarations(identity).any { it is CrystalEnumDefinition }
+        if (!isEnum && !name.endsWith("?")) return null
+        val collection = session.collectNamedMethods(identity, CrystalReceiverMode.INSTANCE, name)
+        if (!collection.complete || collection.methods.isEmpty()) return null
+        val target = collection.methods.firstOrNull { CrystalStaticDeclarations.accessorOrigin(it) != null }
+            ?: collection.methods.first()
+        return CrystalStaticDeclarations.accessorOrigin(target) ?: target
     }
 
     /**
@@ -137,7 +209,23 @@ class CrystalReference(
             CrystalReceiverMode.INSTANCE
         }
         if (!session.collectNamedMethods(identity, mode, name).complete) return null
-        return session.accessorArguments(identity, mode, name).singleOrNull()
+        return deterministicAccessorArg(session.accessorArguments(identity, mode, name), element)
+    }
+
+    private fun deterministicAccessorArg(args: List<PsiElement>, context: PsiElement): PsiElement? {
+        if (args.isEmpty()) return null
+        if (args.size == 1) return args.single()
+        val currentFile = context.containingFile?.originalFile
+        val stdlibRoot = CrystalStdlibResolver.cachedStdlibPath(context.project)
+        return args.minWithOrNull(
+            compareBy<PsiElement> { it.containingFile?.originalFile != currentFile }
+                .thenBy { candidate ->
+                    val vf = candidate.containingFile?.originalFile?.virtualFile
+                    stdlibRoot != null && vf != null && VfsUtilCore.isAncestor(stdlibRoot, vf, false)
+                }
+                .thenBy { it.containingFile?.originalFile?.virtualFile?.path ?: it.containingFile?.name.orEmpty() }
+                .thenBy { it.textOffset }
+        )
     }
 
     /**
@@ -428,4 +516,36 @@ class CrystalReference(
     }
 
     override fun getVariants(): Array<Any> = emptyArray()
+}
+
+/**
+ * Returns the static owner qualified name when a receiver-less `new` call sits
+ * in a valid static constructor context (`def self.X`, `def Type.X`, or
+ * directly inside a class/struct/enum/record body outside any instance `def`),
+ * or `null` inside instance methods and top-level scopes.
+ */
+internal fun staticConstructorOwnerQualifiedName(element: PsiElement): String? {
+    val enclosingMethod = PsiTreeUtil.getParentOfType(
+        element,
+        CrystalMethodDefinition::class.java,
+        false,
+        CrystalClassDefinition::class.java,
+        CrystalStructDefinition::class.java,
+        CrystalModuleDefinition::class.java,
+        CrystalEnumDefinition::class.java,
+        CrystalLibDefinition::class.java,
+    )
+    if (enclosingMethod != null) {
+        if (!CrystalPsiUtils.isSelfMethod(enclosingMethod)) return null
+        return CrystalPsiUtils.callSiteOwnerQualifiedName(element)
+    }
+    val enclosingType = CrystalPsiUtils.getEnclosingType(element) ?: return null
+    if (enclosingType !is CrystalClassDefinition &&
+        enclosingType !is CrystalStructDefinition &&
+        enclosingType !is CrystalEnumDefinition &&
+        !(enclosingType is CrystalMethodCallExpression && CrystalPsiUtils.recordName(enclosingType) != null)
+    ) {
+        return null
+    }
+    return CrystalPsiUtils.callSiteOwnerQualifiedName(element)
 }

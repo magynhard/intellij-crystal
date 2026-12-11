@@ -94,6 +94,40 @@ object CrystalPsiUtils {
      * (`x : Nil`, `x : self`).
      */
     fun recordFieldInfo(fieldArgument: PsiElement): RecordFieldInfo {
+        if (fieldArgument.node.findChildByType(CrystalTypes.COLON) == null) {
+            val assignment = PsiTreeUtil.getChildOfType(fieldArgument, CrystalAssignment::class.java)
+            if (assignment != null && assignment.node.findChildByType(CrystalTypes.ASSIGN) != null) {
+                val rawName = (assignment as? com.intellij.psi.PsiNameIdentifierOwner)?.name
+                    ?: assignment.instanceVarAccess?.text
+                    ?: assignment.classVarAccess?.text
+                val name = rawName?.removePrefix("@@")?.removePrefix("@")
+                    ?.takeIf { it.isNotEmpty() && !it[0].isUpperCase() }
+                val defaultText = assignment.assignment?.text
+                    ?: assignment.nestedIndexedAssignment?.text
+                    ?: assignment.expression?.text
+                return RecordFieldInfo(name, null, defaultText, hasDefault = true)
+            }
+            val bareExpr = PsiTreeUtil.getChildOfType(fieldArgument, CrystalExpression::class.java)
+                ?.children?.singleOrNull()
+                ?: fieldArgument.children.singleOrNull()
+            when (bareExpr) {
+                is CrystalVariableReference -> {
+                    val ident = bareExpr.node.findChildByType(CrystalTypes.IDENTIFIER)
+                        ?: bareExpr.node.getChildren(null).firstOrNull { CrystalTokenTypes.KEYWORDS.contains(it.elementType) }
+                    if (ident != null) {
+                        return RecordFieldInfo(ident.text, null, null, hasDefault = false)
+                    }
+                }
+                is CrystalInstanceVarAccess, is CrystalClassVarAccess -> {
+                    return RecordFieldInfo(
+                        bareExpr.text.removePrefix("@@").removePrefix("@"),
+                        null,
+                        null,
+                        hasDefault = false,
+                    )
+                }
+            }
+        }
         var name: String? = null
         var typeText: String? = null
         var defaultText: String? = null
@@ -127,7 +161,79 @@ object CrystalPsiUtils {
         val argument = arguments.findChildByType(CrystalTypes.BARE_ARGUMENT)
             ?: arguments.findChildByType(CrystalTypes.ARGUMENT) ?: return null
         val candidate = argument.text.filterNot(Char::isWhitespace)
-        return candidate.takeIf { RECORD_NAME.matches(it) }
+        if (RECORD_NAME.matches(candidate)) return candidate
+        return stripValidGenericRecordSuffix(candidate)
+    }
+
+    private fun stripValidGenericRecordSuffix(candidate: String): String? {
+        if (!candidate.endsWith(')')) return null
+        val openParen = candidate.indexOf('(')
+        if (openParen <= 0) return null
+        val baseName = candidate.substring(0, openParen)
+        if (!RECORD_NAME.matches(baseName)) return null
+        var depth = 0
+        for (i in openParen until candidate.length) {
+            when (candidate[i]) {
+                '(' -> depth++
+                ')' -> {
+                    depth--
+                    if (depth < 0) return null
+                    if (depth == 0 && i < candidate.lastIndex) return null
+                }
+            }
+        }
+        if (depth != 0) return null
+        val paramsText = candidate.substring(openParen + 1, candidate.lastIndex)
+        if (paramsText.isEmpty()) return null
+        val params = splitRecordTypeParams(paramsText) ?: return null
+        if (params.isEmpty() || params.any { !isValidRecordTypeParameter(it) }) return null
+        return baseName
+    }
+
+    private fun splitRecordTypeParams(text: String): List<String>? {
+        val parts = mutableListOf<String>()
+        var parenDepth = 0
+        var bracketDepth = 0
+        var braceDepth = 0
+        var start = 0
+        for (i in text.indices) {
+            when (text[i]) {
+                '(' -> parenDepth++
+                ')' -> if (--parenDepth < 0) return null
+                '[' -> bracketDepth++
+                ']' -> if (--bracketDepth < 0) return null
+                '{' -> braceDepth++
+                '}' -> if (--braceDepth < 0) return null
+                ',' -> if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0) {
+                    val part = text.substring(start, i)
+                    if (part.isEmpty()) return null
+                    parts.add(part)
+                    start = i + 1
+                }
+            }
+        }
+        if (parenDepth != 0 || bracketDepth != 0 || braceDepth != 0) return null
+        val last = text.substring(start)
+        if (last.isEmpty()) {
+            if (parts.isEmpty()) return null
+        } else {
+            parts.add(last)
+        }
+        return parts
+    }
+
+    private fun isValidRecordTypeParameter(param: String): Boolean {
+        val withoutStar = if (param.startsWith("*")) param.substring(1) else param
+        val eqIndex = withoutStar.indexOf('=')
+        return if (eqIndex < 0) {
+            RECORD_TYPE_PARAM.matches(withoutStar)
+        } else {
+            val name = withoutStar.substring(0, eqIndex)
+            val defaultText = withoutStar.substring(eqIndex + 1)
+            RECORD_TYPE_PARAM.matches(name) &&
+                defaultText.isNotEmpty() &&
+                !defaultText.startsWith("=")
+        }
     }
 
     /**
@@ -689,6 +795,7 @@ object CrystalPsiUtils {
     }
 
     private val RECORD_NAME = Regex("(?:::)?[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*")
+    private val RECORD_TYPE_PARAM = Regex("[A-Z][A-Za-z0-9_]*")
 
     /**
      * Local binding of one `multi_assign_target`, or null when the target

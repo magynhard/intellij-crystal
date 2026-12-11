@@ -574,8 +574,145 @@ class CrystalReferenceTest : BasePlatformTestCase() {
         assertNotNull("variable_reference should have a CrystalReference", reference)
         val resolved = reference!!.resolve()
         assertNotNull("Should resolve sahne to the method definition", resolved)
-        assertTrue("Should resolve to CrystalMethodDefinition",
+        assertEquals("Should resolve to CrystalMethodDefinition",
+            true,
             resolved is CrystalMethodDefinition)
         assertEquals("sahne", (resolved as CrystalMethodDefinition).name)
+    }
+
+    // ==================== R1.2 Receiver-less `new` resolution ====================
+
+    fun testBareNewInsideSelfNewResolvesToInitialize() {
+        myFixture.configureByText("node.cr", """
+            class Node
+              def initialize(value : Int32)
+              end
+
+              def self.new
+                ne<caret>w(1)
+              end
+            end
+        """.trimIndent())
+        val ref = myFixture.file.findReferenceAt(myFixture.caretOffset) as com.intellij.psi.PsiPolyVariantReference
+        val targets = ref.multiResolve(false).mapNotNull { it.element as? CrystalMethodDefinition }
+        assertTrue(
+            "Expected initialize among constructor targets, got ${targets.map { it.name }}",
+            targets.any { it.name == "initialize" && it.textOffset == myFixture.file.text.indexOf("initialize(value") },
+        )
+    }
+
+    fun testBareNewInsideExplicitReceiverMethodResolvesToOwnerConstructor() {
+        myFixture.configureByText("from_json.cr", """
+            class PullParser
+              def initialize(input : String)
+              end
+            end
+            class Array(T)
+              def initialize
+              end
+            end
+            def Array.from_json(pull : PullParser)
+              ne<caret>w
+            end
+        """.trimIndent())
+        val target = myFixture.file.findReferenceAt(myFixture.caretOffset)!!.resolve()
+        assertTrue("Expected CrystalMethodDefinition, got $target", target is CrystalMethodDefinition)
+        assertEquals("initialize", (target as CrystalMethodDefinition).name)
+        assertEquals(myFixture.file.text.indexOf("initialize\n"), target.textOffset)
+    }
+
+    fun testBareNewInsideConstantInitializerResolvesToOwnerConstructor() {
+        myFixture.configureByText("location.cr", """
+            class Location
+              UTC = ne<caret>w("UTC")
+              def initialize(@name : String)
+              end
+            end
+        """.trimIndent())
+        val target = myFixture.file.findReferenceAt(myFixture.caretOffset)?.resolve()
+        assertTrue("Expected CrystalMethodDefinition, got $target", target is CrystalMethodDefinition)
+        assertEquals("initialize", (target as CrystalMethodDefinition).name)
+        assertEquals(myFixture.file.text.indexOf("initialize(@name"), target.textOffset)
+    }
+
+    fun testBareNewOutsideStaticContextDoesNotResolveToUnrelatedConstructor() {
+        myFixture.configureByText("other.cr", """
+            class Unrelated
+              def self.new
+              end
+            end
+            class InstanceCaller
+              def run
+                ne<caret>w
+              end
+            end
+        """.trimIndent())
+        assertNull(myFixture.file.findReferenceAt(myFixture.caretOffset)?.resolve())
+
+        myFixture.configureByText("top.cr", """
+            class Unrelated
+              def self.new
+              end
+            end
+            def helper
+              ne<caret>w
+            end
+        """.trimIndent())
+        assertNull(myFixture.file.findReferenceAt(myFixture.caretOffset)?.resolve())
+    }
+
+    // ==================== R3.1 Duplicate accessor resolution ====================
+
+    fun testImplicitSelfGetterResolvesDeterministicallyAcrossProjectAndStdlibDuplicate() {
+        installSyntheticStdlib(project, myFixture, testRootDisposable)
+        myFixture.addFileToProject(
+            ".synthetic-stdlib/time/location.cr",
+            """
+                class Time
+                  class Location
+                    getter zones : Array(Int32)
+                  end
+                end
+            """.trimIndent(),
+        )
+        val projectFile = myFixture.addFileToProject(
+            "src/time/location.cr",
+            """
+                class Time
+                  class Location
+                    getter zones : Array(Int32)
+
+                    def zone_at(i : Int32)
+                      zon<caret>es[i]
+                    end
+                  end
+                end
+            """.trimIndent(),
+        )
+        myFixture.configureFromExistingVirtualFile(projectFile.virtualFile)
+        val target = myFixture.file.findReferenceAt(myFixture.caretOffset)?.resolve()
+        assertNotNull("zones should resolve deterministically to project getter argument", target)
+        assertEquals(projectFile.virtualFile, target!!.containingFile.virtualFile)
+    }
+
+    // ==================== R3.3 Chained setter assignment ====================
+
+    fun testChainedAssignmentOnSetterRhsResolvesInnerLocal() {
+        myFixture.configureByText("parser.cr", """
+            class ExceptionHandler
+            end
+            class Atomic
+              def value=(v)
+                v
+              end
+            end
+            def run(atomic : Atomic)
+              atomic.value = ex = ExceptionHandler.new
+              puts e<caret>x
+            end
+        """.trimIndent())
+        val target = myFixture.file.findReferenceAt(myFixture.caretOffset)?.resolve()
+        assertNotNull("ex should resolve to chained assignment target", target)
+        assertEquals(myFixture.file.text.indexOf("ex = ExceptionHandler"), target!!.textOffset)
     }
 }

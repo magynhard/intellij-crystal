@@ -8,6 +8,8 @@ import com.intellij.psi.PsiPolyVariantReference
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.util.PsiTreeUtil
 import de.magynhard.crystal.analysis.CrystalConstructorResolution
+import de.magynhard.crystal.analysis.CrystalReceiverMode
+import de.magynhard.crystal.analysis.CrystalTypeIdentity
 import de.magynhard.crystal.analysis.CrystalTypeSetResolver
 import de.magynhard.crystal.analysis.CrystalRequireVisibility
 import de.magynhard.crystal.analysis.CrystalStaticDeclarations
@@ -99,14 +101,17 @@ class CrystalGotoDeclarationHandler : GotoDeclarationHandler {
         // The ONLY DOT-call case still handled here is the `.new` constructor. It uses
         // the shared exact constructor resolver and its normal precedence.
         if (name == "new") {
-            val className = findClassNameBeforeNewToken(sourceElement)
-            if (className != null) {
-                val targets = findNewTargets(className, sourceElement)
-                return if (targets.isNotEmpty()) targets.toTypedArray() else null
+            val prev = prevLeafSkipWhitespace(sourceElement)
+            if (prev != null && prev.node.elementType == CrystalTypes.DOT) {
+                val className = findClassNameBeforeNewToken(sourceElement)
+                if (className != null) {
+                    val targets = findNewTargets(className, sourceElement)
+                    return if (targets.isNotEmpty()) targets.toTypedArray() else null
+                }
+                // No class receiver detected — return null rather than flooding the
+                // user with every "new" method in the project.
+                return null
             }
-            // No class receiver detected — return null rather than flooding the
-            // user with every "new" method in the project.
-            return null
         }
 
         // Non-.new DOT-calls are fully handled by the PsiReference — return null here
@@ -152,6 +157,40 @@ class CrystalGotoDeclarationHandler : GotoDeclarationHandler {
         val reference = call.reference as? CrystalReference ?: return emptyList()
         reference.resolveLocalDeclaration()?.let { return listOf(it) }
         if (CrystalMacroContext.isInMacroContext(call)) return emptyList()
+        if (name == "new") {
+            val session = CrystalTypeSetResolver.session(call)
+            val staticOwner = staticConstructorOwnerQualifiedName(call)
+            if (staticOwner != null) {
+                return when (val resolution = session.resolveConstructor(staticOwner, call)) {
+                    is CrystalConstructorResolution.Methods -> resolution.methods
+                    is CrystalConstructorResolution.Record -> listOf(resolution.recordDefinition)
+                    is CrystalConstructorResolution.Implicit -> session.findExactTypeDeclarations(resolution.identity)
+                    is CrystalConstructorResolution.Abstract,
+                    is CrystalConstructorResolution.Incomplete,
+                    is CrystalConstructorResolution.Unavailable,
+                    -> emptyList()
+                }
+            }
+            val callSiteOwner = CrystalPsiUtils.callSiteOwnerQualifiedName(call)
+            if (callSiteOwner != null) {
+                val enclosingMethod = PsiTreeUtil.getParentOfType(call, CrystalMethodDefinition::class.java)
+                val mode = if (enclosingMethod?.let(CrystalPsiUtils::isSelfMethod) == true) {
+                    CrystalReceiverMode.STATIC
+                } else {
+                    CrystalReceiverMode.INSTANCE
+                }
+                val identity = CrystalTypeIdentity(callSiteOwner.substringAfterLast("::"), callSiteOwner)
+                val collection = session.collectNamedMethods(identity, mode, "new")
+                if (collection.complete && collection.methods.isNotEmpty()) return collection.methods
+                return emptyList()
+            }
+            return CrystalIndexService.findTopLevelMethods("new", call.project, GlobalSearchScope.allScope(call.project))
+                .filter {
+                    !CrystalPsiUtils.isSelfMethod(it) &&
+                        CrystalPsiUtils.methodOwnerQualifiedName(it) == null &&
+                        CrystalRequireVisibility.isVisible(it, call)
+                }
+        }
         val candidates = CrystalIndexService.findMethods(name, call.project, GlobalSearchScope.allScope(call.project))
         val visible = CrystalRequireVisibility.callableUnqualified(
             CrystalRequireVisibility.visibleMethods(candidates, call), call,

@@ -76,4 +76,96 @@ class CrystalForallBindingTest : BasePlatformTestCase() {
         val absoluteUse = text.lastIndexOf("::T::MAX")
         assertEquals(text.indexOf("MAX ="), myFixture.file.findReferenceAt(absoluteUse + 5)!!.resolve()!!.textOffset)
     }
+
+    fun testEnclosingStructTypeParametersResolveAndDoNotLeakToNestedType() {
+        myFixture.configureByText("hexfloat.cr", """
+            struct Hexfloat(F, U)
+              def parse
+                inf = F::INFINITY
+                raw = U.new(0)
+                {inf, raw}
+              end
+              class Nested
+                def other
+                  F::INFINITY
+                end
+              end
+            end
+            def top_level
+              U.new
+            end
+        """.trimIndent())
+        val text = myFixture.editor.document.text
+        val fDecl = text.indexOf("(F, U)") + 1
+        val uDecl = text.indexOf("(F, U)") + 4
+
+        val fUse = text.indexOf("F::INFINITY")
+        assertEquals(fDecl, myFixture.file.findReferenceAt(fUse)!!.resolve()!!.textOffset)
+        val uUse = text.indexOf("U.new(0)")
+        assertEquals(uDecl, myFixture.file.findReferenceAt(uUse)!!.resolve()!!.textOffset)
+
+        val nestedF = text.lastIndexOf("F::INFINITY")
+        assertNull(myFixture.file.findReferenceAt(nestedF)!!.resolve())
+        val topU = text.lastIndexOf("U.new")
+        assertNull(myFixture.file.findReferenceAt(topU)!!.resolve())
+    }
+
+    fun testExplicitMethodReceiverTypeParameterResolvesInsideMethod() {
+        myFixture.configureByText("from_json.cr", """
+            class Array(T)
+            end
+            def Array.from_json
+              T.new
+            end
+            def other
+              T.new
+            end
+        """.trimIndent())
+        val text = myFixture.editor.document.text
+        val tDecl = text.indexOf("Array(T)") + "Array(".length
+        val insideFromJson = text.indexOf("T.new")
+        assertEquals(tDecl, myFixture.file.findReferenceAt(insideFromJson)!!.resolve()!!.textOffset)
+        val outside = text.lastIndexOf("T.new")
+        assertNull(myFixture.file.findReferenceAt(outside)!!.resolve())
+    }
+
+    fun testIntrinsicTResolvesInsideTupleNamedTupleUnionNewAndNotString() {
+        myFixture.configureByText("primitives.cr", """
+            struct Tuple
+            end
+            struct NamedTuple
+            end
+            struct Union
+            end
+            class String
+            end
+
+            def Tuple.new
+              T
+            end
+            def NamedTuple.new
+              T
+            end
+            def Union.new
+              T
+            end
+            def String.foo
+              T
+            end
+        """.trimIndent())
+        val text = myFixture.editor.document.text
+        val tupleDecl = text.indexOf("struct Tuple") + "struct ".length
+        val namedTupleDecl = text.indexOf("struct NamedTuple") + "struct ".length
+        val unionDecl = text.indexOf("struct Union") + "struct ".length
+
+        val tupleT = text.indexOf("def Tuple.new\n  T") + "def Tuple.new\n  ".length
+        val namedTupleT = text.indexOf("def NamedTuple.new\n  T") + "def NamedTuple.new\n  ".length
+        val unionT = text.indexOf("def Union.new\n  T") + "def Union.new\n  ".length
+        val stringT = text.indexOf("def String.foo\n  T") + "def String.foo\n  ".length
+
+        assertEquals(tupleDecl, myFixture.file.findReferenceAt(tupleT)!!.resolve()!!.textOffset)
+        assertEquals(namedTupleDecl, myFixture.file.findReferenceAt(namedTupleT)!!.resolve()!!.textOffset)
+        assertEquals(unionDecl, myFixture.file.findReferenceAt(unionT)!!.resolve()!!.textOffset)
+        assertNull(myFixture.file.findReferenceAt(stringT)!!.resolve())
+    }
 }

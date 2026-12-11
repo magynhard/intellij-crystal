@@ -1536,4 +1536,51 @@ class CrystalUnusedVariableInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    // ==================== R3.4 Nested indexed assignment & R5 true-positive guards ====================
+
+    fun testNestedIndexedOrAssignOnAssignmentRhsMarksTargetAndKeyAsUsed() {
+        myFixture.configureByText("to_s.cr", """
+            def collect(map, k)
+              pragmas = map[k] ||= [] of Int32
+              puts pragmas
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testNestedIndexedOrAssignStillFlagsUnusedOuterVariableOnly() {
+        myFixture.configureByText("to_s.cr", """
+            def collect(map, k)
+              <weak_warning descr="Variable 'pragmas' is never used">pragmas</weak_warning> = map[k] ||= [] of Int32
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testImmediatelyOverwrittenLocalRemainsReported() {
+        myFixture.configureByText("lexer.cr", """
+            def next_token
+              <weak_warning descr="Value assigned to 'char' is never used">char</weak_warning> = current_char
+              char = next_char
+              puts char
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testVariableOverwrittenInBothBranchesRemainsReported() {
+        myFixture.configureByText("parser.cr", """
+            def parse_module_def(flag)
+              <weak_warning descr="Value assigned to 'end_location' is never used">end_location</weak_warning> = nil
+              if flag
+                end_location = token_location
+              else
+                end_location = last_location
+              end
+              end_location
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

@@ -11,6 +11,35 @@ class CrystalUnresolvedNameInspectionTest : BasePlatformTestCase() {
 
     // ==================== Bare identifiers ====================
 
+    fun testQualifiedMacroCallOnModuleStaysClean() {
+        myFixture.configureByText("qualified_macro.cr", """
+            module Fast
+              macro try_it(x)
+                {{x}}
+              end
+            end
+
+            def run
+              Fast.try_it 1
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testEnumNewWithIntegerValueStaysClean() {
+        myFixture.configureByText("status.cr", """
+            enum Status
+              Ok       = 200
+              NotFound = 404
+            end
+
+            def make(code : Int32)
+              Status.new(code)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
     fun testGroupedAssignmentInAndConditionBindsTargetAndLaterReads() {
         myFixture.configureByText("query.cr", """
             def methods_for(type_name, methods)
@@ -1233,6 +1262,498 @@ class CrystalUnresolvedNameInspectionTest : BasePlatformTestCase() {
               maybe.sub_only unless maybe.nil?
               maybe.sub_only if maybe
               type.<warning descr="Cannot find 'sub_only'">sub_only</warning>
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R1.2 Receiver-less `new` ====================
+
+    fun testBareNewInsideStaticAndConstantContextStaysClean() {
+        myFixture.configureByText("from_json.cr", """
+            class Object
+            end
+            class PullParser
+              def initialize(input : String)
+              end
+            end
+            class Array(T) < Object
+              def initialize
+              end
+            end
+            def Array.from_json(pull : PullParser)
+              new
+            end
+            class Location < Object
+              UTC = new("UTC")
+              def initialize(@name : String)
+              end
+              def self.new
+                new("default")
+              end
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testBareNewInsideInstanceOrTopLevelMethodWithoutNewRemainsUnresolved() {
+        myFixture.configureByText("test.cr", """
+            class Unrelated
+              def self.new
+              end
+            end
+            class Caller
+              def instance_method
+                <warning descr="Cannot find 'new'">new</warning>
+              end
+            end
+            def top_level_helper
+              <warning descr="Cannot find 'new'">new</warning>
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R2.1 Type parameters, self interpolation, @[Flags] None/All ====================
+
+    fun testEnclosingAndExplicitReceiverTypeParametersAndSelfInterpolationStayClean() {
+        myFixture.configureByText("hexfloat.cr", """
+            struct Hexfloat(F, U)
+              def parse
+                inf = F::INFINITY
+                raw = U.new(0)
+                "#{self} #{inf} #{raw}"
+              end
+              class Nested
+                def bad
+                  <warning descr="Cannot find 'F'">F</warning>::INFINITY
+                end
+              end
+            end
+            class Array(T)
+            end
+            def Array.from_json
+              T.new
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testFlagsEnumNoneAndAllInFlagsEnumAndEnumMacroConditional() {
+        myFixture.configureByText("flags.cr", """
+            @[Flags]
+            enum Permissions
+              Read
+              Write
+              def has_none?
+                self == None || self == All
+              end
+            end
+
+            enum Plain
+              Alpha
+              def bad
+                <warning descr="Cannot find 'None'">None</warning>
+              end
+            end
+
+            struct Enum
+              def self.from_json
+                {% if @type.annotation(Flags) %}
+                  value = None
+                  all = All
+                  {value, all}
+                {% end %}
+              end
+            end
+
+            def top_level
+              <warning descr="Cannot find 'None'">None</warning>
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R2.2 Implicit-self enum predicates ====================
+
+    fun testImplicitSelfEnumPredicatesInsideEnumMethods() {
+        myFixture.configureByText("enums.cr", """
+            enum ScalarStyle
+              SingleQuoted
+              I8
+
+              def quoted?
+                single_quoted? || i8? || <warning descr="Cannot find 'bogus?'">bogus?</warning>
+              end
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R2.3 Lib member types & LibC::SizeT ====================
+
+    fun testLibMemberTypesAndLibCSizeTStayCleanWhileMissingLibMemberWarns() {
+        de.magynhard.crystal.installSyntheticStdlib(project, myFixture, testRootDisposable)
+        myFixture.addFileToProject(".synthetic-stdlib/lib_c/c/stddef.cr", "lib LibC\n  alias SizeT = UInt64\nend")
+        myFixture.configureByText("yaml_builder.cr", """
+            lib LibC
+            end
+            lib LibYAML
+              struct Event
+              end
+            end
+            lib LibOther
+            end
+
+            e = LibYAML::Event.new
+            s = LibC::SizeT.new(0)
+            bad1 = <warning descr="Cannot find 'LibMissing'">LibMissing</warning>::<warning descr="Cannot find 'Foo'">Foo</warning>.new
+            bad2 = LibOther::<warning descr="Cannot find 'Foo'">Foo</warning>.new
+            {e, s, bad1, bad2}
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R2.4 Primitives, abstract conversions, Pointer#value, user 5.seconds ====================
+
+    fun testIntegerUnsafePrimitivesAbstractNumericConversionsAndPointerValue() {
+        myFixture.addFileToProject(
+            "primitives.cr",
+            """
+                {% nums = %w(Int8 Int16 Int32 Int64 Int128 UInt8 UInt16 UInt32 UInt64 UInt128 Float32 Float64) %}
+                {% for num in nums %}
+                  struct {{num.id}}
+                  end
+                {% end %}
+            """.trimIndent(),
+        )
+        myFixture.addFileToProject(
+            "types.cr",
+            """
+                class Object
+                end
+                struct Value < Object
+                end
+                struct Number < Value
+                end
+                struct Int < Number
+                end
+                struct Float < Number
+                end
+                struct Int32 < Int
+                end
+                struct UInt64 < Int
+                end
+                struct Float64 < Float
+                end
+                struct Pointer(T) < Value
+                end
+            """.trimIndent(),
+        )
+        myFixture.addFileToProject(
+            "time/span.cr",
+            """
+                struct Number
+                  def seconds
+                    self
+                  end
+                end
+            """.trimIndent(),
+        )
+        myFixture.configureByText("user.cr", """
+            require "./primitives"
+            require "./types"
+
+            def calc(n : Number, i : Int, f : Float, u : UInt64, p : Pointer(Int32))
+              a = u.unsafe_div(2)
+              b = u.unsafe_mod(2)
+              c = u.unsafe_shl(1)
+              d = u.unsafe_shr(1)
+              x = {i.to_i, i.to_i64, i.to_u32, i.to_u64, f.to_f, f.to_f32, f.to_f64, n.to_i64, n.to_f64}
+              v = p.value
+              p.value = 42
+              bad_chr = 3.14.<warning descr="Cannot find 'unsafe_chr'">unsafe_chr</warning>
+              bad_div = 3.14.<warning descr="Cannot find 'unsafe_div'">unsafe_div</warning>(2)
+              bad_sec = 5.<warning descr="Cannot find 'seconds'">seconds</warning>
+              {a, b, c, d, x, v, bad_chr, bad_div, bad_sec}
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R3.1 Implicit-self getter index receiver with duplicate stdlib ====================
+
+    fun testImplicitSelfGetterIndexReceiverWithDuplicateStdlibFile() {
+        de.magynhard.crystal.installSyntheticStdlib(project, myFixture, testRootDisposable)
+        myFixture.addFileToProject(
+            ".synthetic-stdlib/time/location.cr",
+            """
+                class Object
+                end
+                class Time
+                  class Location < Object
+                    getter zones : Array(Int32)
+                  end
+                end
+            """.trimIndent(),
+        )
+        val projectFile = myFixture.addFileToProject(
+            "src/time/location.cr",
+            """
+                class Object
+                end
+                class Time
+                  class Location < Object
+                    getter zones : Array(Int32)
+
+                    def zone_at(i : Int32)
+                      z = zones[i]
+                      bad = <warning descr="Cannot find 'missing_zones'">missing_zones</warning>[i]
+                      {z, bad}
+                    end
+                  end
+                end
+            """.trimIndent(),
+        )
+        myFixture.configureFromExistingVirtualFile(projectFile.virtualFile)
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R3.2 Splat parameter typed as Tuple ====================
+
+    fun testSplatParameterSupportsTupleEnumerableMethods() {
+        myFixture.addFileToProject(
+            "tuple_stdlib.cr",
+            """
+                class Object
+                end
+                struct Value < Object
+                end
+                module Enumerable(T)
+                  def map(&block : T -> U) forall U
+                  end
+                  def to_a
+                  end
+                end
+                struct Tuple(*T) < Value
+                  include Enumerable(T)
+                end
+                class IO < Object
+                end
+            """.trimIndent(),
+        )
+        myFixture.configureByText("multi_writer.cr", """
+            require "./tuple_stdlib"
+
+            def write(*args : IO)
+              mapped = args.map { |io| io }
+              arr = args.to_a
+              {mapped, arr}
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R3.3 Chained assignment on setter RHS ====================
+
+    fun testChainedAssignmentOnSetterRhsDeclaresInnerLocal() {
+        myFixture.configureByText("parser.cr", """
+            class ExceptionHandler
+            end
+            class Atomic
+              def value=(v)
+                v
+              end
+            end
+            def run(atomic : Atomic)
+              atomic.value = ex = ExceptionHandler.new
+              puts ex
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R3.5 Partially macro-interpolated DOT method name ====================
+
+    fun testPartiallyInterpolatedDotMethodNameIsSuppressedWhileInterpolatedArgWarns() {
+        myFixture.configureByText("from_json.cr", """
+            class Key
+              def present
+              end
+            end
+            def read_key(key : Key, method, x)
+              a = key.to_{{method.id}}?
+              b = key.<warning descr="Cannot find 'missing'">missing</warning>({{x}})
+              {a, b}
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== R3.6 Body def-generating macro ====================
+
+    fun testBodyDefGeneratingMacroSuppressesDeclaringTypeWithoutPoisoningSubclassesOrDefEquals() {
+        myFixture.configureByText("parser.cr", """
+            class Object
+            end
+            macro def_equals(*fields)
+              def ==(other : self)
+                true
+              end
+            end
+            class Parser < Object
+              macro parse_operator(name, op)
+                def {{name.id}}
+                  {{op}}
+                end
+              end
+              parse_operator :parse_or, :|
+              def_equals @tokens
+
+              def parse
+                parse_or
+              end
+            end
+            class SubParser < Parser
+              def run
+                <warning descr="Cannot find 'parse_or'">parse_or</warning>
+              end
+            end
+            class Model < Object
+              def_equals @id
+              def run
+                <warning descr="Cannot find 'bogus'">bogus</warning>
+              end
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    // ==================== Round 3 regression tests ====================
+
+    fun testPointerShorthandValueAndGenericRecordFromCharsResultT() {
+        myFixture.configureByText("from_chars.cr", """
+            class Object
+            end
+            struct Value < Object
+            end
+            abstract struct Struct < Value
+            end
+            struct Pointer(T) < Value
+            end
+            struct UInt8 < Value
+            end
+            struct Int32 < Value
+            end
+
+            record FromCharsResultT(UC), ptr : UC*, ec : Int32
+
+            struct Reader(UC)
+              def read(p : UInt8*, first : UC*)
+                v1 = p.value
+                p.value = 1_u8
+                v2 = first.value
+                bad = p.<warning descr="Cannot find 'bogus'">bogus</warning>
+                {v1, v2, bad}
+              end
+            end
+
+            def make_result(p : UInt8*)
+              r = FromCharsResultT(UInt8).new(p, 0)
+              bad = FromCharsResultT(UInt8).<warning descr="Cannot find 'bogus'">bogus</warning>
+              {r, bad}
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testDistributionNumberSecondsOnIntAndFloatInsideDistributionVsUserProject() {
+        myFixture.addFileToProject("crystal-dist/src/prelude.cr", "")
+        myFixture.addFileToProject(
+            "crystal-dist/src/number.cr",
+            """
+                class Object
+                end
+                struct Value < Object
+                end
+                struct Number < Value
+                end
+                struct Int < Number
+                end
+                struct Float < Number
+                end
+                struct Int32 < Int
+                end
+                struct Float64 < Float
+                end
+            """.trimIndent(),
+        )
+        myFixture.addFileToProject(
+            "crystal-dist/src/time/span.cr",
+            """
+                struct Int
+                  def seconds
+                    self
+                  end
+                end
+                struct Float
+                  def seconds
+                    self
+                  end
+                end
+            """.trimIndent(),
+        )
+        val distFile = myFixture.addFileToProject(
+            "crystal-dist/src/io/file_descriptor.cr",
+            """
+                require "../prelude"
+                require "../number"
+
+                def wait_for(n : Number)
+                  s = n.seconds
+                  b = n.<warning descr="Cannot find 'bogus'">bogus</warning>
+                  {s, b}
+                end
+            """.trimIndent(),
+        )
+        val userFile = myFixture.addFileToProject(
+            "user_app/main.cr",
+            """
+                require "../crystal-dist/src/number"
+
+                def wait_user(n : Number)
+                  n.<warning descr="Cannot find 'seconds'">seconds</warning>
+                end
+            """.trimIndent(),
+        )
+        myFixture.configureFromExistingVirtualFile(distFile.virtualFile)
+        myFixture.checkHighlighting()
+        myFixture.configureFromExistingVirtualFile(userFile.virtualFile)
+        myFixture.checkHighlighting()
+    }
+
+    fun testIntrinsicTInsideTupleNamedTupleUnionNewStaysCleanWhileStringWarns() {
+        myFixture.configureByText("intrinsic_t.cr", """
+            struct Tuple
+            end
+            struct NamedTuple
+            end
+            struct Union
+            end
+            class String
+            end
+
+            def Tuple.new
+              T
+            end
+            def NamedTuple.new
+              T
+            end
+            def Union.new
+              T
+            end
+            def String.foo
+              <warning descr="Cannot find 'T'">T</warning>
             end
         """.trimIndent())
         myFixture.checkHighlighting()

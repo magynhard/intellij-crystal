@@ -18,6 +18,7 @@ import de.magynhard.crystal.psi.CrystalMethodCallExpression
 import de.magynhard.crystal.psi.CrystalMethodDefinition
 import de.magynhard.crystal.psi.CrystalPsiUtils
 import de.magynhard.crystal.psi.CrystalReceiverExpression
+import de.magynhard.crystal.psi.CrystalTypes
 import de.magynhard.crystal.stubs.CrystalFunDefinitionStub
 import de.magynhard.crystal.stubs.CrystalIndexService
 
@@ -90,7 +91,10 @@ object CrystalDotCallTargetResolver {
         // resolving them would navigate to false targets.
         if (CrystalMacroContext.isInMacroContext(access)) return DotCallResolution.Suppressed
         val call = CrystalCallExtractor.extractDotCall(access) ?: return DotCallResolution.Unresolved
-        if (containsMacroInterpolation(call.receiver) || containsMacroInterpolation(call.methodNameElement)) {
+        if (containsMacroInterpolation(call.receiver) ||
+            containsMacroInterpolation(call.methodNameElement) ||
+            hasInterpolatedMethodName(access)
+        ) {
             return DotCallResolution.Suppressed
         }
 
@@ -155,6 +159,10 @@ object CrystalDotCallTargetResolver {
             val accessorArgs = collectAccessorArguments(call, receiverType, mode, session)
             if (accessorArgs.isNotEmpty()) return DotCallResolution.Accessor(call, receiverType, accessorArgs)
             if (session.isMethodGuaranteed(call.receiver, call.methodName)) return DotCallResolution.Suppressed
+            // `Module.macro_name args` invokes a macro declared on the receiver type.
+            if (mode == ReceiverMode.STATIC && hasIndexedMacro(call.methodName, call.access)) {
+                return DotCallResolution.Suppressed
+            }
             return DotCallResolution.Unresolved
         }
         val accessorArguments = collection.methods.mapNotNull(CrystalStaticDeclarations::accessorOrigin)
@@ -324,6 +332,12 @@ object CrystalDotCallTargetResolver {
         }
     }
 
+    private fun hasIndexedMacro(name: String, context: PsiElement): Boolean = try {
+        CrystalIndexService.findMacros(name, context.project, GlobalSearchScope.allScope(context.project)).isNotEmpty()
+    } catch (_: Throwable) {
+        false
+    }
+
     private fun collectMethods(
         receiverType: ExactReceiverType,
         mode: ReceiverMode,
@@ -361,6 +375,24 @@ object CrystalDotCallTargetResolver {
             if (mode == ReceiverMode.STATIC) CrystalReceiverMode.STATIC else CrystalReceiverMode.INSTANCE,
             call.methodName,
         )
+    }
+
+    internal fun hasInterpolatedMethodName(access: CrystalDotCallAccess): Boolean {
+        var child = access.node.firstChildNode
+        while (child != null) {
+            val type = child.elementType
+            if (type == CrystalTypes.CALL_ARGS ||
+                type == CrystalTypes.BARE_ARGUMENT_LIST ||
+                type == CrystalTypes.ARRAY_LITERAL ||
+                type == CrystalTypes.LPAREN ||
+                type == CrystalTypes.BLOCK
+            ) {
+                break
+            }
+            if (type == CrystalTypes.MACRO_INTERPOLATION) return true
+            child = child.treeNext
+        }
+        return false
     }
 
     private fun containsMacroInterpolation(element: PsiElement): Boolean =

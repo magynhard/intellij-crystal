@@ -81,4 +81,30 @@ class CrystalEnumPredicateTest : BasePlatformTestCase() {
         if (accessor) assertTrue("Expected predicate accessor, got $result", result is DotCallResolution.Accessor)
         else assertEquals(DotCallResolution.Suppressed, result)
     }
+
+    fun testImplicitSelfEnumPredicatesResolveInsideEnumMethods() {
+        myFixture.configureByText("style.cr", """
+            enum ScalarStyle
+              SingleQuoted
+              I8
+
+              def quoted?
+                single_quoted? || i8? || bogus?
+              end
+            end
+        """.trimIndent())
+        val text = myFixture.editor.document.text
+        val singleQuotedRef = myFixture.file.findReferenceAt(text.indexOf("single_quoted?"))
+        assertNotNull(singleQuotedRef)
+        val singleQuotedTarget = singleQuotedRef!!.resolve()
+        assertNotNull(singleQuotedTarget)
+        assertEquals(text.indexOf("SingleQuoted"), singleQuotedTarget!!.textOffset)
+
+        val i8Ref = myFixture.file.findReferenceAt(text.indexOf("i8?"))
+        assertNotNull(i8Ref)
+        assertEquals(text.indexOf("I8"), i8Ref!!.resolve()!!.textOffset)
+
+        val bogusRef = myFixture.file.findReferenceAt(text.indexOf("bogus?"))
+        assertNull(bogusRef?.resolve())
+    }
 }
