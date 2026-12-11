@@ -1,13 +1,20 @@
 package de.magynhard.crystal.audit
 
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
+import com.intellij.codeInsight.daemon.impl.AnnotationHolderImpl
 import com.intellij.codeInsight.daemon.impl.DaemonCodeAnalyzerImpl
+import com.intellij.codeInsight.daemon.impl.DaemonProgressIndicator
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.daemon.impl.HighlightInfoType
 import com.intellij.codeInsight.daemon.impl.TestDaemonCodeAnalyzerImpl
+import com.intellij.codeInspection.InspectionEngine
+import com.intellij.codeInspection.InspectionManager
 import com.intellij.codeInspection.ex.InspectionProfileImpl
 import com.intellij.codeInspection.ex.InspectionToolRegistrar
+import com.intellij.codeInspection.ex.LocalInspectionToolWrapper
 import com.intellij.ide.impl.OpenProjectTask
+import com.intellij.lang.LanguageAnnotators
+import com.intellij.lang.annotation.AnnotationSession
 import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ReadAction
@@ -19,6 +26,7 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.module.EmptyModuleType
 import com.intellij.openapi.module.ModuleManager
+import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ex.ProjectManagerEx
@@ -32,8 +40,10 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.profile.codeInspection.ProjectInspectionProfileManager
 import com.intellij.psi.PsiDocumentManager
+import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiManager
+import com.intellij.psi.SyntaxTraverser
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.EdtTestUtil
 import com.intellij.testFramework.IndexingTestUtil
@@ -42,6 +52,7 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.testFramework.fixtures.impl.CodeInsightTestFixtureImpl
 import com.intellij.testFramework.runInEdtAndWait
 import de.magynhard.crystal.CrystalTestVfsRoots
+import de.magynhard.crystal.analysis.CrystalTypeSetResolver
 import de.magynhard.crystal.highlighting.CrystalUnionContinuationAnnotator
 import de.magynhard.crystal.psi.CrystalMacroBody
 import de.magynhard.crystal.sdk.AmebaBinary
@@ -129,7 +140,8 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
             includePlatform = System.getProperty(INCLUDE_PLATFORM_PROPERTY)?.trim()?.lowercase() == "true",
             includeParseInspection = System.getProperty(INCLUDE_PARSE_INSPECTION_PROPERTY)?.trim()?.lowercase() == "true",
             failOn = FailOn.parse(System.getProperty(FAIL_ON_PROPERTY)),
-            pluginVersion = System.getProperty(PLUGIN_VERSION_PROPERTY)?.trim().orEmpty().ifBlank { "unknown" }
+            pluginVersion = System.getProperty(PLUGIN_VERSION_PROPERTY)?.trim().orEmpty().ifBlank { "unknown" },
+            profile = System.getProperty(PROFILE_PROPERTY)?.trim()?.lowercase()?.toBooleanStrictOrNull() == true
         )
 
         CrystalTestVfsRoots.ensureStdlibRootAllowed()
@@ -199,6 +211,9 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
             )
 
             writeReports(reportDir, report)
+            if (options.profile) {
+                writeProfileReports(reportDir, report)
+            }
             printReportToStdout(report, reportDir)
 
             val failReason = evaluateFailThreshold(options.failOn, report.diagnostics)
@@ -692,6 +707,106 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
             assertNull(evaluateFailThreshold(FailOn.ERROR, onlyWeak))
             assertNull(evaluateFailThreshold(FailOn.WARNING, onlyWeak))
             assertNotNull(evaluateFailThreshold(FailOn.ANY, onlyWeak))
+            assertFalse(Files.exists(tempDir.resolve("profile.txt")))
+            assertFalse(Files.exists(tempDir.resolve("profile.tsv")))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    fun testProfilingCollectsPhaseTimingsAndWritesProfileReports() {
+        CrystalSettings.getInstance(project).state.amebaEnabled = false
+        AmebaBinary.clearCache(project)
+        configureInspectionProfile(project, includePlatform = false, includeParseInspection = false)
+
+        val slowLikeVf = myFixture.addFileToProject(
+            "audit_profile/slow_like.cr",
+            """
+            class ProfileGreeter
+              def greet(name : String) : String
+                name
+              end
+            end
+
+            ProfileGreeter.new.greet("world")
+            """.trimIndent() + "\n"
+        ).virtualFile
+        val fastVf = myFixture.addFileToProject(
+            "audit_profile/fast.cr",
+            "x = 1\n"
+        ).virtualFile
+
+        waitForProjectReady(project)
+
+        val slowLikeResult = auditFileWithProfile(
+            project = project,
+            relativePath = "audit_profile/slow_like.cr",
+            vf = slowLikeVf,
+            profile = true,
+            slowFileThresholdMs = -1L
+        )
+        val fastResult = auditFileWithProfile(
+            project = project,
+            relativePath = "audit_profile/fast.cr",
+            vf = fastVf,
+            profile = true,
+            slowFileThresholdMs = SLOW_FILE_BREAKDOWN_THRESHOLD_MS
+        )
+
+        val slowEntry = requireNotNull(slowLikeResult.profileEntry)
+        val fastEntry = requireNotNull(fastResult.profileEntry)
+        assertTrue("Expected positive line count", slowEntry.lineCount >= 7)
+        assertTrue("Expected positive byte size", slowEntry.byteSize > 0L)
+        assertTrue("Expected non-negative parseMs", slowEntry.parseMs >= 0L)
+        assertTrue("Expected non-negative daemonMs", slowEntry.daemonMs >= 0L)
+        assertTrue("Expected non-negative totalMs", slowEntry.totalMs >= 0L)
+        assertTrue("Expected CrystalTypeResolutionSession constructions > 0", slowEntry.sessions > 0L)
+        assertTrue(
+            "Expected isolated post-daemon breakdown to include CrystalUnresolvedName and CrystalAnnotator, got: ${slowEntry.breakdown}",
+            slowEntry.breakdown.any { it.name == "CrystalUnresolvedName" } &&
+                slowEntry.breakdown.any { it.name == "Annotator:CrystalAnnotator" }
+        )
+        assertTrue(
+            "Fast file below threshold must not run slow-file breakdown",
+            fastEntry.breakdown.isEmpty()
+        )
+
+        val tempDir = Files.createTempDirectory("crystal-audit-profile-")
+        try {
+            val entries = listOf(
+                fastEntry.copy(totalMs = 10L),
+                slowEntry.copy(totalMs = 900L)
+            )
+            val report = AuditReport(
+                metadata = AuditMetadata(
+                    target = "/tmp/profile-example",
+                    gitRevision = "not-a-git-worktree",
+                    pluginVersion = "0.3.4",
+                    crystalVersion = "Crystal 1.21.1",
+                    stdlibPath = "/usr/lib/crystal",
+                    filesAudited = entries.size,
+                    elapsedMs = 910L
+                ),
+                diagnostics = emptyList(),
+                profileEntries = entries
+            )
+            writeProfileReports(tempDir, report)
+
+            val profileTxt = Files.readString(tempDir.resolve("profile.txt"))
+            val profileTsv = Files.readString(tempDir.resolve("profile.tsv"))
+
+            assertTrue(profileTxt.contains("Crystal diagnostic audit profile"))
+            assertTrue(profileTxt.contains("Slow-file phase & inspection breakdowns (> 500 ms)"))
+            assertTrue(profileTxt.contains("audit_profile/slow_like.cr"))
+            assertTrue(profileTxt.contains("CrystalUnresolvedName:"))
+            assertTrue(profileTxt.contains("Annotator:CrystalAnnotator:"))
+
+            val tsvLines = profileTsv.trimEnd().lines()
+            assertEquals("path\ttotalMs\tparseMs\tdaemonMs\tsessions\tlines\tbytes\tbreakdown", tsvLines.first())
+            assertEquals(3, tsvLines.size)
+            assertTrue("Expected slowest file first in TSV: ${tsvLines[1]}", tsvLines[1].startsWith("audit_profile/slow_like.cr\t900\t"))
+            assertTrue("Expected fast file second in TSV: ${tsvLines[2]}", tsvLines[2].startsWith("audit_profile/fast.cr\t10\t"))
+            assertTrue(tsvLines[1].contains("CrystalUnresolvedName="))
         } finally {
             tempDir.toFile().deleteRecursively()
         }
@@ -716,9 +831,17 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
     ): AuditReport {
         val eligibleFiles = collectEligibleFiles(canonicalRoot, rootVf, options.subdir)
         val findings = mutableListOf<DiagnosticFinding>()
+        val profileEntries = mutableListOf<FileProfileEntry>()
         val elapsedNanos = measureNanoTime {
             for (targetFile in eligibleFiles) {
-                findings.addAll(auditFile(project, targetFile.relativePath, targetFile.virtualFile))
+                val result = auditFileWithProfile(
+                    project = project,
+                    relativePath = targetFile.relativePath,
+                    vf = targetFile.virtualFile,
+                    profile = options.profile
+                )
+                findings.addAll(result.findings)
+                result.profileEntry?.let { profileEntries.add(it) }
             }
         }
         val normalized = normalizeFindings(findings)
@@ -732,7 +855,8 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
                 filesAudited = eligibleFiles.size,
                 elapsedMs = elapsedNanos / 1_000_000L
             ),
-            diagnostics = normalized
+            diagnostics = normalized,
+            profileEntries = profileEntries
         )
     }
 
@@ -740,59 +864,209 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
         project: Project,
         relativePath: String,
         vf: VirtualFile
-    ): List<DiagnosticFinding> {
-        val psiFile = ApplicationManager.getApplication().runReadAction<PsiFile?> {
-            PsiManager.getInstance(project).findFile(vf)
-        } ?: return emptyList()
-        val document = ApplicationManager.getApplication().runReadAction<Document?> {
-            PsiDocumentManager.getInstance(project).getDocument(psiFile)
-        } ?: return emptyList()
+    ): List<DiagnosticFinding> = auditFileWithProfile(
+        project = project,
+        relativePath = relativePath,
+        vf = vf,
+        profile = false
+    ).findings
 
-        var editor: Editor? = null
-        var createdEditor = false
-        try {
-            runInEdtAndWait {
-                val opened = FileEditorManager.getInstance(project)
-                    .openTextEditor(OpenFileDescriptor(project, vf), true)
-                if (opened != null) {
-                    editor = opened
-                } else {
-                    editor = EditorFactory.getInstance().createEditor(document, project, vf, false)
-                    createdEditor = true
-                }
-            }
+    private fun auditFileWithProfile(
+        project: Project,
+        relativePath: String,
+        vf: VirtualFile,
+        profile: Boolean,
+        slowFileThresholdMs: Long = SLOW_FILE_BREAKDOWN_THRESHOLD_MS
+    ): FileAuditResult {
+        if (profile) {
+            CrystalTypeSetResolver.resetSessionConstructionCount()
+        }
+        var psiFile: PsiFile? = null
+        var document: Document? = null
+        var parseNanos = 0L
+        var daemonNanos = 0L
+        var lineCount = 0
+        val byteSize = vf.length
+        val findings = mutableListOf<DiagnosticFinding>()
 
-            val activeEditor = requireNotNull(editor)
-            CodeInsightTestFixtureImpl.instantiateAndRun(psiFile, activeEditor, intArrayOf(), false)
-            (DaemonCodeAnalyzer.getInstance(project) as? DaemonCodeAnalyzerImpl)?.let { daemon ->
-                val future = ApplicationManager.getApplication().executeOnPooledThread {
-                    daemon.waitForExternalAnnotators(30, TimeUnit.SECONDS)
-                }
-                TestDaemonCodeAnalyzerImpl.waitWhilePumping(future)
-            }
-            runInEdtAndWait {
-                PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
-            }
-
-            val highlights = ApplicationManager.getApplication().runReadAction<List<HighlightInfo>> {
-                DaemonCodeAnalyzerImpl.getHighlights(document, HighlightSeverity.WEAK_WARNING, project)
-            }
-            return ApplicationManager.getApplication().runReadAction<List<DiagnosticFinding>> {
-                extractFindings(relativePath, psiFile, document, highlights)
-            }
-        } finally {
-            val toClose = editor
-            if (toClose != null) {
-                runInEdtAndWait {
-                    if (createdEditor) {
-                        EditorFactory.getInstance().releaseEditor(toClose)
-                    } else {
-                        FileEditorManager.getInstance(project).closeFile(vf)
+        val totalNanos = measureNanoTime {
+            parseNanos = measureNanoTime {
+                ApplicationManager.getApplication().runReadAction {
+                    val found = PsiManager.getInstance(project).findFile(vf) ?: return@runReadAction
+                    if (profile) {
+                        // Force full PSI parse so initial parse time is isolated from highlighting.
+                        found.node
+                        found.firstChild
+                        PsiTreeUtil.hasErrorElements(found)
                     }
-                    PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    val doc = PsiDocumentManager.getInstance(project).getDocument(found)
+                    psiFile = found
+                    document = doc
+                    if (doc != null) {
+                        lineCount = doc.lineCount
+                    }
+                }
+            }
+            val activePsi = psiFile ?: return FileAuditResult(emptyList(), null)
+            val activeDoc = document ?: return FileAuditResult(emptyList(), null)
+
+            var editor: Editor? = null
+            var createdEditor = false
+            try {
+                runInEdtAndWait {
+                    val opened = FileEditorManager.getInstance(project)
+                        .openTextEditor(OpenFileDescriptor(project, vf), true)
+                    if (opened != null) {
+                        editor = opened
+                    } else {
+                        editor = EditorFactory.getInstance().createEditor(activeDoc, project, vf, false)
+                        createdEditor = true
+                    }
+                }
+
+                val activeEditor = requireNotNull(editor)
+                daemonNanos = measureNanoTime {
+                    CodeInsightTestFixtureImpl.instantiateAndRun(activePsi, activeEditor, intArrayOf(), false)
+                    (DaemonCodeAnalyzer.getInstance(project) as? DaemonCodeAnalyzerImpl)?.let { daemon ->
+                        val future = ApplicationManager.getApplication().executeOnPooledThread {
+                            daemon.waitForExternalAnnotators(30, TimeUnit.SECONDS)
+                        }
+                        TestDaemonCodeAnalyzerImpl.waitWhilePumping(future)
+                    }
+                    runInEdtAndWait {
+                        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    }
+                }
+
+                val highlights = ApplicationManager.getApplication().runReadAction<List<HighlightInfo>> {
+                    DaemonCodeAnalyzerImpl.getHighlights(activeDoc, HighlightSeverity.WEAK_WARNING, project)
+                }
+                findings.addAll(
+                    ApplicationManager.getApplication().runReadAction<List<DiagnosticFinding>> {
+                        extractFindings(relativePath, activePsi, activeDoc, highlights)
+                    }
+                )
+            } finally {
+                val toClose = editor
+                if (toClose != null) {
+                    runInEdtAndWait {
+                        if (createdEditor) {
+                            EditorFactory.getInstance().releaseEditor(toClose)
+                        } else {
+                            FileEditorManager.getInstance(project).closeFile(vf)
+                        }
+                        PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+                    }
                 }
             }
         }
+
+        if (!profile) {
+            return FileAuditResult(findings, null)
+        }
+
+        val sessions = CrystalTypeSetResolver.sessionConstructionCount()
+        val totalMs = totalNanos / 1_000_000L
+        val parseMs = parseNanos / 1_000_000L
+        val daemonMs = daemonNanos / 1_000_000L
+        val activePsi = psiFile
+        val breakdown = if (totalMs > slowFileThresholdMs && activePsi != null && activePsi.isValid) {
+            collectSlowFileBreakdown(project, activePsi)
+        } else {
+            emptyList()
+        }
+        return FileAuditResult(
+            findings = findings,
+            profileEntry = FileProfileEntry(
+                path = relativePath,
+                totalMs = totalMs,
+                parseMs = parseMs,
+                daemonMs = daemonMs,
+                sessions = sessions,
+                lineCount = lineCount,
+                byteSize = byteSize,
+                breakdown = breakdown
+            )
+        )
+    }
+
+    private fun collectSlowFileBreakdown(
+        project: Project,
+        psiFile: PsiFile
+    ): List<FilePhaseTiming> {
+        val phases = mutableListOf<FilePhaseTiming>()
+        val annotators = ApplicationManager.getApplication().runReadAction<List<com.intellij.lang.annotation.Annotator>> {
+            LanguageAnnotators.INSTANCE.allForLanguage(psiFile.language)
+        }
+        for (annotator in annotators) {
+            val name = annotator::class.java.simpleName.ifBlank { annotator::class.java.name }
+            CrystalTypeSetResolver.resetSessionConstructionCount()
+            var annotationCount = 0
+            val nanos = measureNanoTime {
+                val indicator = DaemonProgressIndicator()
+                ProgressManager.getInstance().runProcess({
+                    ApplicationManager.getApplication().runReadAction {
+                        val holder = AnnotationHolderImpl(AnnotationSession(psiFile), false)
+                        SyntaxTraverser.psiTraverser(psiFile).forEach { element: PsiElement ->
+                            holder.runAnnotatorWithContext(element, annotator)
+                        }
+                        annotationCount = holder.size
+                    }
+                }, indicator)
+            }
+            phases.add(
+                FilePhaseTiming(
+                    name = "Annotator:$name",
+                    elapsedMs = nanos / 1_000_000L,
+                    sessions = CrystalTypeSetResolver.sessionConstructionCount(),
+                    findingsCount = annotationCount
+                )
+            )
+        }
+
+        val inspectionManager = InspectionManager.getInstance(project)
+        val profile = ProjectInspectionProfileManager.getInstance(project).currentProfile
+        val enabledTools = ApplicationManager.getApplication().runReadAction<List<LocalInspectionToolWrapper>> {
+            profile.getAllTools()
+                .filter { it.isEnabled }
+                .mapNotNull { it.tool as? LocalInspectionToolWrapper }
+                .filter { it.isApplicable(psiFile.language) }
+        }
+        for (wrapper in enabledTools) {
+            CrystalTypeSetResolver.resetSessionConstructionCount()
+            var problemCount = 0
+            val nanos = measureNanoTime {
+                val indicator = DaemonProgressIndicator()
+                ProgressManager.getInstance().runProcess({
+                    ApplicationManager.getApplication().runReadAction {
+                        if (wrapper.tool.isAvailableForFile(psiFile)) {
+                            val results = InspectionEngine.inspectEx(
+                                listOf(wrapper),
+                                psiFile,
+                                inspectionManager,
+                                true,
+                                indicator
+                            )
+                            problemCount = results.values.sumOf { it.size }
+                        }
+                    }
+                }, indicator)
+            }
+            phases.add(
+                FilePhaseTiming(
+                    name = wrapper.shortName,
+                    elapsedMs = nanos / 1_000_000L,
+                    sessions = CrystalTypeSetResolver.sessionConstructionCount(),
+                    findingsCount = problemCount
+                )
+            )
+        }
+
+        return phases.sortedWith(
+            compareByDescending<FilePhaseTiming> { it.elapsedMs }
+                .thenByDescending { it.sessions }
+                .thenBy { it.name }
+        )
     }
 
     private fun extractFindings(
@@ -1077,6 +1351,86 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
         Files.writeString(reportDir.resolve("diagnostics.json"), jsonContent, StandardCharsets.UTF_8)
     }
 
+    private fun writeProfileReports(reportDir: Path, report: AuditReport) {
+        Files.createDirectories(reportDir)
+        val sorted = report.profileEntries.sortedWith(
+            compareByDescending<FileProfileEntry> { it.totalMs }
+                .thenBy { it.path }
+        )
+        val totalFileMs = sorted.sumOf { it.totalMs }
+        val totalParseMs = sorted.sumOf { it.parseMs }
+        val totalDaemonMs = sorted.sumOf { it.daemonMs }
+        val totalSessions = sorted.sumOf { it.sessions }
+        val slowFiles = sorted.filter { it.breakdown.isNotEmpty() }
+
+        val txtContent = buildString {
+            appendLine("Crystal diagnostic audit profile")
+            appendLine("================================")
+            appendLine("Target: ${report.metadata.target}")
+            appendLine("Files profiled: ${sorted.size}")
+            appendLine("Slow-file breakdown threshold: > $SLOW_FILE_BREAKDOWN_THRESHOLD_MS ms")
+            appendLine("Total file audit ms: $totalFileMs")
+            appendLine("Total parse ms: $totalParseMs")
+            appendLine("Total daemon ms: $totalDaemonMs")
+            appendLine("Total CrystalTypeResolutionSession count: $totalSessions")
+            appendLine()
+            appendLine("Per-file timings (sorted by totalMs desc)")
+            appendLine("-----------------------------------------")
+            if (sorted.isEmpty()) {
+                appendLine("(none)")
+            } else {
+                for (entry in sorted) {
+                    appendLine(
+                        "${entry.totalMs} ms | parse=${entry.parseMs} ms | daemon=${entry.daemonMs} ms | " +
+                            "sessions=${entry.sessions} | lines=${entry.lineCount} | bytes=${entry.byteSize} | ${entry.path}"
+                    )
+                }
+            }
+            appendLine()
+            appendLine("Slow-file phase & inspection breakdowns (> $SLOW_FILE_BREAKDOWN_THRESHOLD_MS ms)")
+            appendLine("---------------------------------------------------")
+            if (slowFiles.isEmpty()) {
+                appendLine("(none)")
+            } else {
+                for (entry in slowFiles) {
+                    appendLine(
+                        "${entry.path} (total=${entry.totalMs} ms, parse=${entry.parseMs} ms, " +
+                            "daemon=${entry.daemonMs} ms, sessions=${entry.sessions}, " +
+                            "lines=${entry.lineCount}, bytes=${entry.byteSize}):"
+                    )
+                    for (phase in entry.breakdown) {
+                        appendLine(
+                            "  ${phase.name}: ${phase.elapsedMs} ms (sessions=${phase.sessions}, findings=${phase.findingsCount})"
+                        )
+                    }
+                }
+            }
+        }
+        Files.writeString(reportDir.resolve("profile.txt"), txtContent, StandardCharsets.UTF_8)
+
+        val tsvContent = buildString {
+            appendLine("path\ttotalMs\tparseMs\tdaemonMs\tsessions\tlines\tbytes\tbreakdown")
+            for (entry in sorted) {
+                val breakdownSummary = entry.breakdown.joinToString(";") { phase ->
+                    "${phase.name}=${phase.elapsedMs}ms(sessions=${phase.sessions},findings=${phase.findingsCount})"
+                }
+                appendLine(
+                    listOf(
+                        entry.path,
+                        entry.totalMs.toString(),
+                        entry.parseMs.toString(),
+                        entry.daemonMs.toString(),
+                        entry.sessions.toString(),
+                        entry.lineCount.toString(),
+                        entry.byteSize.toString(),
+                        breakdownSummary
+                    ).joinToString("\t") { sanitizeTsv(it) }
+                )
+            }
+        }
+        Files.writeString(reportDir.resolve("profile.tsv"), tsvContent, StandardCharsets.UTF_8)
+    }
+
     private fun buildJsonReport(
         report: AuditReport,
         bySeverity: Map<String, Int>,
@@ -1219,7 +1573,31 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
         val includePlatform: Boolean,
         val includeParseInspection: Boolean,
         val failOn: FailOn,
-        val pluginVersion: String
+        val pluginVersion: String,
+        val profile: Boolean = false
+    )
+
+    private data class FilePhaseTiming(
+        val name: String,
+        val elapsedMs: Long,
+        val sessions: Long,
+        val findingsCount: Int
+    )
+
+    private data class FileProfileEntry(
+        val path: String,
+        val totalMs: Long,
+        val parseMs: Long,
+        val daemonMs: Long,
+        val sessions: Long,
+        val lineCount: Int,
+        val byteSize: Long,
+        val breakdown: List<FilePhaseTiming>
+    )
+
+    private data class FileAuditResult(
+        val findings: List<DiagnosticFinding>,
+        val profileEntry: FileProfileEntry? = null
     )
 
     private data class AuditMetadata(
@@ -1244,7 +1622,8 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
 
     private data class AuditReport(
         val metadata: AuditMetadata,
-        val diagnostics: List<DiagnosticFinding>
+        val diagnostics: List<DiagnosticFinding>,
+        val profileEntries: List<FileProfileEntry> = emptyList()
     )
 
     private enum class FailOn {
@@ -1275,6 +1654,8 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
         private const val INCLUDE_PARSE_INSPECTION_PROPERTY = "crystal.diagnostic.audit.includeParseInspection"
         private const val FAIL_ON_PROPERTY = "crystal.diagnostic.audit.failOn"
         private const val PLUGIN_VERSION_PROPERTY = "crystal.diagnostic.audit.pluginVersion"
+        private const val PROFILE_PROPERTY = "crystal.diagnostic.audit.profile"
+        private const val SLOW_FILE_BREAKDOWN_THRESHOLD_MS = 500L
 
         private val AMEBA_SUFFIX_REGEX = Regex("""\[Ameba: [^\]]+]$""")
     }

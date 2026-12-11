@@ -179,6 +179,8 @@ val crystalAuditAmeba = providers.gradleProperty("crystalAuditAmeba").orElse("tr
 val crystalAuditIncludePlatform = providers.gradleProperty("crystalAuditIncludePlatform").orElse("false")
 val crystalAuditIncludeParseInspection = providers.gradleProperty("crystalAuditIncludeParseInspection").orElse("false")
 val crystalAuditFailOn = providers.gradleProperty("crystalAuditFailOn").orElse("none")
+val crystalAuditProfile = providers.gradleProperty("crystalAuditProfile").orElse("false")
+val crystalAuditJfr = providers.gradleProperty("crystalAuditJfr")
 
 val diagnosticAudit by intellijPlatformTesting.testIde.registering {
     task {
@@ -210,6 +212,10 @@ val diagnosticAudit by intellijPlatformTesting.testIde.registering {
         systemProperty("crystal.diagnostic.audit.includeParseInspection", crystalAuditIncludeParseInspection.get())
         systemProperty("crystal.diagnostic.audit.failOn", crystalAuditFailOn.get())
         systemProperty("crystal.diagnostic.audit.pluginVersion", project.version.toString())
+        systemProperty("crystal.diagnostic.audit.profile", crystalAuditProfile.get())
+        crystalAuditJfr.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { jfrPath ->
+            jvmArgs("-XX:StartFlightRecording=filename=$jfrPath,settings=profile,dumponexit=true")
+        }
         reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/diagnosticAudit"))
         reports.html.outputLocation.set(layout.buildDirectory.dir("reports/tests/diagnosticAudit"))
         maxHeapSize = "4g"
