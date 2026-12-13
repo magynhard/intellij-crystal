@@ -100,6 +100,15 @@ object CrystalPsiCallArguments {
         val colonIndex = children.indexOfFirst { it.elementType == CrystalTypes.COLON }
         if (colonIndex <= 0) return null
         val labelChild = children[colonIndex - 1]
+        // A ternary expression inside a bare argument (`write value ? '1' : '0'`)
+        // puts `?` before `:` and whitespace directly before `:`; Crystal named
+        // arguments never have whitespace or `?` before `:`.
+        if (labelChild.elementType == com.intellij.psi.TokenType.WHITE_SPACE ||
+            labelChild.elementType == CrystalTypes.NEWLINE ||
+            children.take(colonIndex).any { it.elementType == CrystalTypes.QUESTION }
+        ) {
+            return null
+        }
         // Macro-generated labels (`{{ key.stringify }}: value`) are dynamic;
         // their names are unknown at parse time, so treat them as positional
         // to avoid false-positive argument-count or name-mismatch warnings.

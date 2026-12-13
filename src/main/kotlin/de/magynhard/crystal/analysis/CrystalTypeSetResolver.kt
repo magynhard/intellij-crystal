@@ -1836,7 +1836,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             return generateSequence(position.parent) { it.parent }.firstOrNull(::isTypeBoundary)
         }
         return generateSequence(position.parent) { it.parent }.firstOrNull {
-            it is CrystalMethodDefinition || it is CrystalMacroDefinition || it is PsiFile
+            it is CrystalMethodDefinition || it is CrystalMacroDefinition || it is CrystalTopLevelFun || it is PsiFile
         }
     }
 
@@ -1844,6 +1844,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         val parameters = when (container) {
             is CrystalMethodDefinition -> container.parameterList?.parameterList.orEmpty()
             is CrystalMacroDefinition -> container.parameterList?.parameterList.orEmpty()
+            is CrystalTopLevelFun -> container.parameterList?.parameterList.orEmpty()
             is CrystalBlock -> container.parameterList?.parameterList.orEmpty()
             else -> emptyList()
         }

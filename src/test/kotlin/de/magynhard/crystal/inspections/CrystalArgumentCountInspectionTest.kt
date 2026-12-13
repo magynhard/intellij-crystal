@@ -3865,4 +3865,17 @@ class CrystalArgumentCountInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testBareArgumentTernaryIsNotMisreadAsNamedArgument() {
+        myFixture.configureByText("tracing_ternary.cr", """
+            def write(ch : Char)
+            end
+
+            def emit(flag : Bool)
+              write flag ? '1' : '0'
+              write <error descr="Unknown named argument 'bogus'">bogus: '1'</error>
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

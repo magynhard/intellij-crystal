@@ -150,6 +150,41 @@ internal fun isLibFunImplicitConversion(
     return resolvesToUInt8(pointee, context, funs)
 }
 
+/**
+ * Unwraps lib-local aliases declared inside the called `fun`'s owning `lib`
+ * (e.g. `alias Bool = Int32`, `alias UInt = LibC::UInt`, `alias Char = LibC::Char`
+ * in `lib LibLLVM`) so `CrystalTypeCheckInspection` checks arguments against the
+ * underlying C/Crystal type rather than colliding with stdlib `Bool`/`Char`.
+ */
+internal fun resolveLibFunParameterType(
+    paramType: String,
+    funs: List<CrystalFunDefinition>,
+    depth: Int = 0,
+    visited: MutableSet<String> = mutableSetOf(),
+): String {
+    if (depth >= MAX_ALIAS_DEPTH) return paramType
+    val clean = paramType.trim()
+    val pointee = pointerPointee(clean)
+    if (pointee != null) {
+        val resolvedPointee = resolveLibFunParameterType(pointee, funs, depth + 1, visited)
+        return if (resolvedPointee == pointee) clean else "$resolvedPointee*"
+    }
+    val unprefixed = clean.removePrefix("::")
+    if (unprefixed.isEmpty() || !visited.add(unprefixed)) return clean
+    val qualifier = unprefixed.substringBeforeLast("::", "").takeIf { "::" in unprefixed }
+    val simpleName = unprefixed.substringAfterLast("::")
+    if (simpleName.isEmpty()) return clean
+    val ownerLibs = funs.mapNotNull { PsiTreeUtil.getParentOfType(it, CrystalLibDefinition::class.java) }.distinct()
+    val localTargets = ownerLibs
+        .filter { qualifier == null || CrystalPsiUtils.libOwnerQualifiedName(it) == qualifier }
+        .flatMap { libLocalAliasTargets(it, simpleName) }
+        .distinct()
+    if (localTargets.size == 1) {
+        return resolveLibFunParameterType(localTargets.single(), funs, depth + 1, visited)
+    }
+    return clean
+}
+
 /** Pointee of `Pointer(T)` / `T*` spellings, or null for anything else. */
 internal fun pointerPointee(typeText: String): String? {
     val compact = typeText.replace(" ", "")

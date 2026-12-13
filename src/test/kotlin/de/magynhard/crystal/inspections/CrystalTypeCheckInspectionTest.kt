@@ -1584,4 +1584,19 @@ class CrystalTypeCheckInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testLibLocalAliasesUnwrapForLibFunParameterTypeCheck() {
+        myFixture.configureByText("llvm_bool_alias.cr", """
+            lib LibLLVM
+              alias Bool = Int32
+              fun set_flag(v : Bool) : Void
+            end
+
+            def configure
+              LibLLVM.set_flag(1)
+              LibLLVM.set_flag(<error descr="Type mismatch: expected 'Bool', got 'String'">"bad"</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

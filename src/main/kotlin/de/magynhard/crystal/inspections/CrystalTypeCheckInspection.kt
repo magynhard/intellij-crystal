@@ -391,11 +391,12 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
         typeText: String,
         funs: List<CrystalFunDefinition>,
     ): Boolean {
-        if (argTypeName == "String" && pointerPointee(typeText) != null) {
-            return isLibFunImplicitConversion(argTypeName, typeText, context, funs)
+        val resolvedTypeText = resolveLibFunParameterType(typeText, funs)
+        if (argTypeName == "String" && pointerPointee(resolvedTypeText) != null) {
+            return isLibFunImplicitConversion(argTypeName, resolvedTypeText, context, funs)
         }
-        return argumentCompatible(context, argTypeName, typeText) ||
-            isLibFunImplicitConversion(argTypeName, typeText, context, funs)
+        return argumentCompatible(context, argTypeName, resolvedTypeText) ||
+            isLibFunImplicitConversion(argTypeName, resolvedTypeText, context, funs)
     }
 
     private fun extractDotCallArguments(argsElement: PsiElement?): List<ArgumentInfo> {

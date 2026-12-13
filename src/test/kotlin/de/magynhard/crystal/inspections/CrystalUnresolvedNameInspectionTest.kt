@@ -11,6 +11,18 @@ class CrystalUnresolvedNameInspectionTest : BasePlatformTestCase() {
 
     // ==================== Bare identifiers ====================
 
+    fun testTopLevelFunParametersResolveInsideBody() {
+        myFixture.configureByText("divmod128.cr", """
+            fun __divti3(a : Int128, b : Int128) : Int128
+              puts a
+              puts b
+              puts <warning descr="Cannot find 'missing_local'">missing_local</warning>
+              a
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
     fun testInheritedNestedTypeFromSuperclassStaysCleanWhileMissingStillWarns() {
         myFixture.configureByText("udp_socket.cr", """
             class Socket

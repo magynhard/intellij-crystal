@@ -347,11 +347,12 @@ class CrystalReference(
                     return binding
                 }
             }
-            // Check parameters if we're inside a method or macro
-            if (scope is CrystalMethodDefinition || scope is CrystalMacroDefinition) {
+            // Check parameters if we're inside a method, macro, or top-level fun
+            if (scope is CrystalMethodDefinition || scope is CrystalMacroDefinition || scope is CrystalTopLevelFun) {
                 val paramList = when (scope) {
                     is CrystalMethodDefinition -> scope.parameterList
                     is CrystalMacroDefinition -> scope.parameterList
+                    is CrystalTopLevelFun -> scope.parameterList
                     else -> null
                 }
                 paramList?.parameterList?.forEach { param ->
