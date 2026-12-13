@@ -11,6 +11,22 @@ class CrystalUnresolvedNameInspectionTest : BasePlatformTestCase() {
 
     // ==================== Bare identifiers ====================
 
+    fun testOutArgumentDeclaresLocalVariableForFollowingReads() {
+        myFixture.configureByText("pcre_out.cr", """
+            lib LibPCRE
+              fun compile(pattern : UInt8*, errptr : UInt8**, erroffset : Int32*) : Void*
+            end
+
+            def parse(source : String)
+              LibPCRE.compile(source.to_unsafe, out errptr, out erroffset)
+              puts errptr
+              puts erroffset
+              puts <warning descr="Cannot find 'undeclared_out'">undeclared_out</warning>
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
     fun testQualifiedMacroCallOnModuleStaysClean() {
         myFixture.configureByText("qualified_macro.cr", """
             module Fast

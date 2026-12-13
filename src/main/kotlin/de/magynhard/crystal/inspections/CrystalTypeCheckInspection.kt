@@ -826,7 +826,12 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
         val firstChildType = children.firstOrNull()?.elementType
         val isSplat = firstChildType == CrystalTypes.STAR
         val isDoubleSplat = firstChildType == CrystalTypes.DOUBLE_STAR
-        if (isSplat || isDoubleSplat || firstChildType == CrystalTypes.OUT) {
+        if (firstChildType == CrystalTypes.OUT) {
+            // `out var` / `out @ivar` has no CrystalExpression child, but still
+            // occupies its positional slot so subsequent arguments stay aligned.
+            return ArgumentInfo(arg.expression ?: arg, namedLabel)
+        }
+        if (isSplat || isDoubleSplat) {
             val expr = arg.expression ?: return null
             return ArgumentInfo(expr, namedLabel, isSplat, isDoubleSplat)
         }

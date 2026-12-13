@@ -1552,4 +1552,21 @@ class CrystalTypeCheckInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testOutArgumentPreservesPositionalAlignmentForSubsequentArguments() {
+        myFixture.configureByText("gc_out.cr", """
+            lib LibGC
+              struct ProfStats
+                heap_size : UInt64
+              end
+              fun get_prof_stats(stats : ProfStats*, size : Int32) : Int32
+            end
+
+            def read_stats
+              LibGC.get_prof_stats(out stats, sizeof(LibGC::ProfStats))
+              LibGC.get_prof_stats(out stats2, <error descr="Type mismatch: expected 'Int32', got 'String'">"bad"</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

@@ -265,9 +265,9 @@ class CrystalArgumentCountInspection : LocalInspectionTool() {
         val session = de.magynhard.crystal.analysis.CrystalTypeSetResolver.session(element)
         val staticOwner = staticConstructorOwnerQualifiedName(element)
         if (staticOwner != null) {
-            // Polymorphic bare `new` inside `def Object.*` dispatches to the concrete
-            // subclass at runtime (`Int32.new`, `Array.new`, ...), never `Object.new`.
-            if (staticOwner == "Object") return
+            // Polymorphic bare `new` inside compiler-abstract root types (`def Object.*`,
+            // `def Number.*`, ...) dispatches to the concrete subclass at runtime.
+            if (staticOwner in COMPILER_ABSTRACT_ROOT_TYPES) return
             when (val resolution = session.resolveConstructor(staticOwner, element)) {
                 is de.magynhard.crystal.analysis.CrystalConstructorResolution.Methods ->
                     checkArgumentCount(resolution.methods, arguments, methodNameElement, holder)
@@ -1087,5 +1087,11 @@ class CrystalArgumentCountInspection : LocalInspectionTool() {
                 )
             }
         }
+    }
+
+    companion object {
+        private val COMPILER_ABSTRACT_ROOT_TYPES = setOf(
+            "Object", "Reference", "Value", "Struct", "Number", "Int", "Float",
+        )
     }
 }

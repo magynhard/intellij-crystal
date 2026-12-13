@@ -457,6 +457,8 @@ class CrystalReference(
             val target = element.node.findChildByType(CrystalTypes.IDENTIFIER)?.psi
             if (target?.text == targetName) return target
         }
+        // `out var` argument declares local variable `var` in the enclosing scope.
+        findOutVariableDeclaration(element, targetName)?.let { return it }
         for (child in element.children) {
             val result = findAssignmentWithName(child, targetName)
             if (result != null) return result
@@ -571,9 +573,49 @@ class CrystalReference(
             val target = element.node.findChildByType(CrystalTypes.IDENTIFIER)?.psi
             if (target != null) result.putIfAbsent(target.text, target)
         }
+        collectOutVariableDeclarations(element, result)
         for (child in element.children) {
             collectAssignments(child, result)
         }
+    }
+
+    private fun findOutVariableDeclaration(element: PsiElement, targetName: String): PsiElement? {
+        if (element !is CrystalArgument && element !is CrystalBareArgument && element !is CrystalExpression) {
+            return null
+        }
+        var child = element.node.firstChildNode
+        while (child != null) {
+            if (child.elementType == CrystalTypes.OUT) {
+                val ident = nextOutIdentifier(child)
+                if (ident?.text == targetName) return ident
+            }
+            child = child.treeNext
+        }
+        return null
+    }
+
+    private fun collectOutVariableDeclarations(element: PsiElement, result: MutableMap<String, PsiElement>) {
+        if (element !is CrystalArgument && element !is CrystalBareArgument && element !is CrystalExpression) {
+            return
+        }
+        var child = element.node.firstChildNode
+        while (child != null) {
+            if (child.elementType == CrystalTypes.OUT) {
+                val ident = nextOutIdentifier(child)
+                if (ident != null) result.putIfAbsent(ident.text, ident)
+            }
+            child = child.treeNext
+        }
+    }
+
+    private fun nextOutIdentifier(outNode: com.intellij.lang.ASTNode): PsiElement? {
+        var next = outNode.treeNext
+        while (next != null && (next.elementType == TokenType.WHITE_SPACE ||
+                next.elementType == CrystalTypes.NEWLINE ||
+                de.magynhard.crystal.lexer.CrystalTokenTypes.COMMENTS.contains(next.elementType))) {
+            next = next.treeNext
+        }
+        return if (next?.elementType == CrystalTypes.IDENTIFIER) next.psi else null
     }
 
     private fun collectGroupedOrMulti(element: PsiElement, result: MutableMap<String, PsiElement>) {

@@ -3847,4 +3847,22 @@ class CrystalArgumentCountInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testPolymorphicBareNewInsideAbstractRootTypeNumberStaysClean() {
+        myFixture.configureByText("number_from_form.cr", """
+            struct Number
+            end
+
+            def Number.from_www_form(value : String)
+              new value, whitespace: false
+            end
+
+            class Concrete
+              def self.make(value : String)
+                new(<error descr="Too many arguments: expected at most 0, got 1">value</error>)
+              end
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }
