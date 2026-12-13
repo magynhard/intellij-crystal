@@ -14,6 +14,10 @@ All notable changes to the Crystal Language Plugin for JetBrains IDEs will be do
 - **Structural editing and hierarchy navigation** — added editor breadcrumbs (`Module › Class › def`), semantic Extend/Shrink Selection (`Ctrl+W`), Surround With (`Ctrl+Alt+T`: `if`, `unless`, `begin ... rescue ... end`, `while`, `do ... end`), Move Statement Up/Down (`Ctrl+Shift+Up/Down`), Type Hierarchy (`Ctrl+H`), override/implement gutter line markers, and Override / Implement Methods (`Ctrl+O` / `Ctrl+I`) with typed stub generation.
 - **Programmatic headless diagnostic audit runner (`diagnosticAudit`)** — replaced the offline RubyMine `scripts/crystal-inspect-audit.sh` script with a headless IntelliJ Platform `DaemonCodeAnalyzer` audit runner (`./gradlew diagnosticAudit -PcrystalAuditRoot=...` and updated `scripts/crystal-inspect-audit.sh`, with optional `--subdir` scoping) that captures syntax errors, annotators, Ameba `ExternalToolPass` diagnostics, all registered Crystal inspections, and injected Crystal fragments into deterministic `.txt`/`.tsv`/`.json` reports without requiring RubyMine or a license.
 
+### Performance
+
+- **Eliminated quadratic analysis hotspots on large Crystal files** — cached `CrystalTypeResolutionSession` per thread and `PsiFile` (bounded LRU, invalidated on PSI and require-graph changes), memoized incremental statement-list variable flow in `CrystalTypeSetResolver`, indexed preceding local bindings per statement container in `CrystalReference`, and guarded `CrystalLocalUsageAnalyzer` call-site lookups with O(1) frame checks (speeding up `ryu_printf_table.cr` ~65× and `parser.cr` >15×).
+
 ### Bug Fixes
 
 - **Avoid `RegExpHighlighter` `TextAttributesKey` collision on `<<-REGEX` heredocs** — `CrystalSyntaxHighlighter` now references `org.intellij.lang.regexp.RegExpHighlighter`'s built-in keys directly instead of re-registering `REGEXP.*` keys with conflicting fallback attributes, preventing `IllegalStateException` when IntelliJ's `RegExp` language highlighter initializes (e.g. in `<<-REGEX` heredocs or other languages in the same IDE window).

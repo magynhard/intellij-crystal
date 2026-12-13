@@ -1,9 +1,11 @@
 package de.magynhard.crystal.analysis
 
+import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiErrorElement
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.psi.PsiFile
+import com.intellij.psi.PsiManager
 import com.intellij.psi.PsiNameIdentifierOwner
 import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.search.GlobalSearchScope
@@ -14,19 +16,69 @@ import com.intellij.psi.util.CachedValuesManager
 import de.magynhard.crystal.psi.*
 import de.magynhard.crystal.stubs.CrystalIndexService
 import de.magynhard.crystal.stubs.CrystalDeclaredAncestors
+import java.lang.ref.WeakReference
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 internal object CrystalTypeSetResolver {
-    fun resolve(element: PsiElement): CrystalTypeResolution =
-        CrystalTypeResolutionSession(element).resolve(element)
+    private const val MAX_THREAD_CACHED_FILES = 8
 
-    fun session(context: PsiElement): CrystalTypeResolutionSession =
-        CrystalTypeResolutionSession(context)
+    private class ThreadSessionBucket(
+        var projectRef: WeakReference<Project>? = null,
+        var psiModCount: Long = -1L,
+        var requireEpoch: Long = -1L,
+        var resolverEpoch: Long = -1L,
+        val sessions: LinkedHashMap<PsiFile, CrystalTypeResolutionSession> =
+            object : LinkedHashMap<PsiFile, CrystalTypeResolutionSession>(16, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<PsiFile, CrystalTypeResolutionSession>,
+                ): Boolean = size > MAX_THREAD_CACHED_FILES
+            },
+    )
+
+    private val THREAD_BUCKET = ThreadLocal.withInitial { ThreadSessionBucket() }
+    private val RESOLVER_EPOCH = AtomicLong()
+
+    fun resolve(element: PsiElement): CrystalTypeResolution =
+        session(element).resolve(element)
+
+    fun session(context: PsiElement): CrystalTypeResolutionSession {
+        val file = context.containingFile
+        if (file == null || !file.isValid || CrystalStaticDeclarations.sourceFile(context) !== file) {
+            return CrystalTypeResolutionSession(context)
+        }
+        val project = file.project
+        val psiModCount = PsiManager.getInstance(project).modificationTracker.modificationCount
+        val requireEpoch = CrystalRequireGraphService.getInstance(project).sessionCacheEpoch()
+        val resolverEpoch = RESOLVER_EPOCH.get()
+        val bucket = THREAD_BUCKET.get()
+        if (bucket.projectRef?.get() !== project ||
+            bucket.psiModCount != psiModCount ||
+            bucket.requireEpoch != requireEpoch ||
+            bucket.resolverEpoch != resolverEpoch
+        ) {
+            bucket.sessions.clear()
+            bucket.projectRef = WeakReference(project)
+            bucket.psiModCount = psiModCount
+            bucket.requireEpoch = requireEpoch
+            bucket.resolverEpoch = resolverEpoch
+        }
+        bucket.sessions[file]?.let {
+            it.resetTransientExpressionMemo()
+            return it
+        }
+        val fresh = CrystalTypeResolutionSession(file)
+        bucket.sessions[file] = fresh
+        return fresh
+    }
 
     internal fun sessionConstructionCount(): Long = CrystalTypeResolutionSession.constructionCount()
 
-    internal fun resetSessionConstructionCount() = CrystalTypeResolutionSession.resetConstructionCount()
+    internal fun resetSessionConstructionCount() {
+        RESOLVER_EPOCH.incrementAndGet()
+        THREAD_BUCKET.remove()
+        CrystalTypeResolutionSession.resetConstructionCount()
+    }
 }
 
 internal class CrystalTypeResolutionSession(private val context: PsiElement) {
@@ -45,6 +97,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
     // re-derives the same variables per scope without memoization, which is
     // exponential on interdependent locals. Same stability contract as `memo`.
     private val variableFlowMemo = IdentityHashMap<PsiElement, MutableMap<String, VariableState>>()
+    private val containerFlowCache = IdentityHashMap<PsiElement, MutableMap<String, ContainerFlowCursor>>()
     // Reentrancy guard for the mayRaise ↔ resolveVariableValue ↔ flow cycle:
     // mutually dependent reads would otherwise recurse without bound (no
     // other guard covers this path). A nested re-entry is genuinely
@@ -78,6 +131,18 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         internal fun constructionCount(): Long = CONSTRUCTION_COUNT.get()
 
         internal fun resetConstructionCount() = CONSTRUCTION_COUNT.set(0)
+    }
+
+    /**
+     * Clears the per-query expression memo when no resolution is active,
+     * keeping all file-level caches (`hierarchy`, `typeCache`, `methodsByTypeCache`,
+     * `constructorCache`, `methodReturnMemo`, `variableFlowMemo`, `containerFlowCache`)
+     * intact across calls on the same file.
+     */
+    internal fun resetTransientExpressionMemo() {
+        if (resolving.isEmpty()) {
+            memo.clear()
+        }
     }
 
     fun resolve(element: PsiElement): CrystalTypeResolution {
@@ -888,7 +953,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             return mergeKnown(parts)
         }
         val opMethod = compoundAssignOperatorMethodName(operatorType) ?: return CrystalTypeResolution.Unknown
-        val dispatched = dispatchBinaryOperator(elementType, rhsType, opMethod)
+        val dispatched = dispatchBinaryOperator(elementType, rhsType, opMethod, rhs)
         if (dispatched is CrystalTypeResolution.Known) return dispatched
         if (opMethod == "+" &&
             elementType.types.singleOrNull()?.name == "String" &&
@@ -1329,7 +1394,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                     val rightKnown = right as? CrystalTypeResolution.Known
                         ?: return CrystalTypeResolution.Unknown
                     val method = operatorMethodName(operator) ?: return CrystalTypeResolution.Unknown
-                    val result = dispatchBinaryOperator(leftKnown, rightKnown, method)
+                    val result = dispatchBinaryOperator(leftKnown, rightKnown, method, operatorPsi)
                     if (result is CrystalTypeResolution.Unknown) return CrystalTypeResolution.Unknown
                     result
                 }
@@ -1343,7 +1408,8 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                     val result = dispatchBinaryOperator(
                         leftKnown,
                         rightKnown,
-                        operatorMethodName(operator) ?: return CrystalTypeResolution.Unknown
+                        operatorMethodName(operator) ?: return CrystalTypeResolution.Unknown,
+                        operatorPsi,
                     )
                     if (result is CrystalTypeResolution.Unknown) return CrystalTypeResolution.Unknown
                     result
@@ -1429,7 +1495,8 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
     private fun dispatchBinaryOperator(
         left: CrystalTypeResolution.Known,
         right: CrystalTypeResolution.Known,
-        methodName: String
+        methodName: String,
+        position: PsiElement,
     ): CrystalTypeResolution {
         val rightNames = right.types.map { it.name }.toSet()
         val leftNames = left.types.map { it.name }.toSet()
@@ -1450,7 +1517,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             mergeKnown(listOf(left))
         }
         val results = left.types.map { leftName ->
-            val identity = resolveTypeIdentity(leftName.name, context)
+            val identity = resolveTypeIdentity(leftName.name, position)
             if (identity != null) {
                 val collection = hierarchy.collectNamedMethods(
                     identity.toShared(),
@@ -1670,15 +1737,82 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                 container = next
                 continue
             }
-            for (child in container.children) {
-                if (child === next) break
-                val flow = flowElement(child, name, state)
-                if (!flow.fallsThrough) return VariableState.Unknown
-                state = flow.state
-            }
+            val nextState = flowChildrenBefore(container, next, name, state)
+                ?: return VariableState.Unknown
+            state = nextState
             container = next
         }
         return state
+    }
+
+    private class ContainerFlowCursor(
+        val incoming: VariableState,
+        val children: Array<PsiElement>,
+        var nextIndex: Int = 0,
+        var currentState: VariableState = incoming,
+        var fellThrough: Boolean = true,
+        var inProgress: Boolean = false,
+        val stateBeforeChild: IdentityHashMap<PsiElement, VariableState> = IdentityHashMap(),
+    )
+
+    private fun isCacheableFlowContainer(container: PsiElement): Boolean =
+        container is CrystalStatementList ||
+            container is PsiFile ||
+            container is CrystalClassBody
+
+    private fun flowChildrenBefore(
+        container: PsiElement,
+        next: PsiElement,
+        name: String,
+        incoming: VariableState,
+    ): VariableState? {
+        if (!isCacheableFlowContainer(container)) {
+            var state = incoming
+            for (child in container.children) {
+                if (child === next) return state
+                val flow = flowElement(child, name, state)
+                if (!flow.fallsThrough) return null
+                state = flow.state
+            }
+            return state
+        }
+        val perContainer = containerFlowCache.getOrPut(container) { mutableMapOf() }
+        val existing = perContainer[name]
+        if (existing != null && existing.inProgress) {
+            var state = incoming
+            for (child in container.children) {
+                if (child === next) return state
+                val flow = flowElement(child, name, state)
+                if (!flow.fallsThrough) return null
+                state = flow.state
+            }
+            return state
+        }
+        val cursor = if (existing != null && existing.incoming == incoming) {
+            existing
+        } else {
+            ContainerFlowCursor(incoming, container.children).also { perContainer[name] = it }
+        }
+        cursor.stateBeforeChild[next]?.let { return it }
+        if (!cursor.fellThrough) return null
+        cursor.inProgress = true
+        try {
+            while (cursor.nextIndex < cursor.children.size) {
+                val child = cursor.children[cursor.nextIndex]
+                cursor.stateBeforeChild[child] = cursor.currentState
+                if (child === next) return cursor.currentState
+                cursor.nextIndex++
+                val flow = flowElement(child, name, cursor.currentState)
+                if (!flow.fallsThrough) {
+                    cursor.fellThrough = false
+                    return null
+                }
+                cursor.currentState = flow.state
+            }
+            return cursor.currentState
+        } finally {
+            cursor.inProgress = false
+        }
     }
 
     private fun parameterResult(parameters: List<CrystalParameter>, name: String): CrystalTypeResolution? {

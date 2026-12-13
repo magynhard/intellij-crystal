@@ -1374,6 +1374,53 @@ class CrystalTypeSetResolverTest : BasePlatformTestCase() {
         )
     }
 
+    fun testSessionReusesPerFileInstanceAcrossFilesAndInvalidatesOnEdit() {
+        val fileA = myFixture.addFileToProject("session_a.cr", "x = 1\ny = 2\n")
+        val fileB = myFixture.addFileToProject("session_b.cr", "z = 3\n")
+        com.intellij.psi.PsiDocumentManager.getInstance(project).commitAllDocuments()
+        val elemA1 = requireNotNull(fileA.findElementAt(0)) { "elemA1 null, text='${fileA.text}'" }
+        val elemA2 = requireNotNull(fileA.findElementAt(6)) { "elemA2 null, text='${fileA.text}'" }
+        val elemB = requireNotNull(fileB.findElementAt(0)) { "elemB null, text='${fileB.text}'" }
+
+        CrystalTypeSetResolver.resetSessionConstructionCount()
+        val sessionA1 = CrystalTypeSetResolver.session(elemA1)
+        val sessionB = CrystalTypeSetResolver.session(elemB)
+        val sessionA2 = CrystalTypeSetResolver.session(elemA2)
+        assertSame("Same file should reuse cached session even after touching another file", sessionA1, sessionA2)
+        assertNotSame("Different files must have distinct sessions", sessionA1, sessionB)
+        assertEquals(2L, CrystalTypeSetResolver.sessionConstructionCount())
+
+        myFixture.openFileInEditor(fileA.virtualFile)
+        myFixture.type("\n")
+        val sessionAfterEdit = CrystalTypeSetResolver.session(requireNotNull(fileA.findElementAt(0)))
+        assertNotSame("PSI modification must invalidate cached session", sessionA1, sessionAfterEdit)
+    }
+
+    fun testIncrementalContainerFlowTracksSequentialReassignments() {
+        val body = buildString {
+            appendLine("def run")
+            appendLine("  x = 1")
+            repeat(50) { appendLine("  puts x") }
+            appendLine("  x = \"hello\"")
+            repeat(50) { appendLine("  puts x") }
+            appendLine("  x = true")
+            appendLine("  x")
+            appendLine("end")
+        }
+        val file = myFixture.configureByText("seq_flow.cr", body)
+        val refs = com.intellij.psi.util.PsiTreeUtil.findChildrenOfType(
+            file,
+            de.magynhard.crystal.psi.CrystalVariableReference::class.java,
+        ).filter { it.text == "x" }
+        assertEquals(101, refs.size)
+        val session = CrystalTypeSetResolver.session(file)
+        assertEquals(listOf("Int32"), (session.resolve(refs[0]) as CrystalTypeResolution.Known).types.map { it.name })
+        assertEquals(listOf("Int32"), (session.resolve(refs[49]) as CrystalTypeResolution.Known).types.map { it.name })
+        assertEquals(listOf("String"), (session.resolve(refs[50]) as CrystalTypeResolution.Known).types.map { it.name })
+        assertEquals(listOf("String"), (session.resolve(refs[99]) as CrystalTypeResolution.Known).types.map { it.name })
+        assertEquals(listOf("Bool"), (session.resolve(refs[100]) as CrystalTypeResolution.Known).types.map { it.name })
+    }
+
     private fun assertUnknown(source: String) {
         assertEquals(CrystalTypeResolution.Unknown, resolve(source))
     }

@@ -421,11 +421,20 @@ class CrystalLocalUsageAnalyzer(private val root: PsiElement) {
             }
             is CrystalMethodCallExpression,
             is CrystalBareMethodCallExpression -> {
-                val reference = element.reference as? CrystalReference
-                when (val target = reference?.resolveLocalDeclaration()) {
-                    is CrystalAssignment -> assignmentSymbols[target]?.let { read(it, state, frame) }
-                    is PsiNameIdentifierOwner -> parameterSymbols[target]?.let { read(it, state, frame) }
-                    is PsiElement -> parameterSymbols[target]?.let { read(it, state, frame) }
+                // `assignmentSymbols` and `parameterSymbols` only hold bindings already
+                // registered in `frame` (or an ancestor frame). Skip the expensive PSI
+                // reference walk when the callee name has no local binding in scope.
+                val callName = element.node.findChildByType(CrystalTypes.IDENTIFIER)?.text
+                    ?: element.node.getChildren(null)
+                        .firstOrNull { CrystalTokenTypes.KEYWORD_VARIABLES.contains(it.elementType) }
+                        ?.text
+                if (callName != null && frame.lookup(callName, element.textOffset) != null) {
+                    val reference = element.reference as? CrystalReference
+                    when (val target = reference?.resolveLocalDeclaration()) {
+                        is CrystalAssignment -> assignmentSymbols[target]?.let { read(it, state, frame) }
+                        is PsiNameIdentifierOwner -> parameterSymbols[target]?.let { read(it, state, frame) }
+                        is PsiElement -> parameterSymbols[target]?.let { read(it, state, frame) }
+                    }
                 }
                 if (isVisibleMacroCall(element)) {
                     markVisibleDefinitionsUsed(state)

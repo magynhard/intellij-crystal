@@ -1583,4 +1583,22 @@ class CrystalUnusedVariableInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testLargeSequentialTableBlockPreservesUsedAndUnusedTracking() {
+        val source = buildString {
+            appendLine("module Table")
+            appendLine("  private def self.put(arr, val)")
+            appendLine("    arr << val")
+            appendLine("  end")
+            appendLine("  DATA = begin")
+            appendLine("    data = [] of UInt64")
+            appendLine("    <weak_warning descr=\"Variable 'dead' is never used\">dead</weak_warning> = 1")
+            repeat(300) { i -> appendLine("    put(data, ${i}_u64)") }
+            appendLine("    data")
+            appendLine("  end")
+            appendLine("end")
+        }
+        myFixture.configureByText("table.cr", source)
+        myFixture.checkHighlighting()
+    }
 }

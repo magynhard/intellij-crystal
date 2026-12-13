@@ -220,6 +220,7 @@ internal class CrystalRequireGraphService private constructor(
     private var observedStdlibRoot: VirtualFile? = null
     private var hasObservedStdlibRoot = false
     private var generation = 0L
+    private val sessionEpoch = AtomicLong()
     private var nextNodeVersion = 0L
     private var nodeBuilds = 0L
     private var closureBuilds = 0L
@@ -360,6 +361,7 @@ internal class CrystalRequireGraphService private constructor(
 
     private fun invalidateAllLocked() {
         generation++
+        sessionEpoch.incrementAndGet()
         nodes.clear()
         reverseEdges.clear()
         closures.clear()
@@ -377,6 +379,7 @@ internal class CrystalRequireGraphService private constructor(
         if (synchronized(lock) { nodes.keys.none { it.file == file } }) return
         if (!file.isValid) {
             synchronized(lock) { nodeKeys(file).forEach(::removeNode) }
+            sessionEpoch.incrementAndGet()
             return
         }
         val current = ReadAction.computeBlocking<Pair<VirtualFile, String>?, RuntimeException> {
@@ -392,8 +395,11 @@ internal class CrystalRequireGraphService private constructor(
             if (keys.isEmpty()) return
             if (current != null && keys.all { nodes[it]?.fingerprint == current.second }) return
             keys.forEach(::removeNode)
+            sessionEpoch.incrementAndGet()
         }
     }
+
+    internal fun sessionCacheEpoch(): Long = sessionEpoch.get()
 
     internal fun cacheStats(): CrystalRequireCacheStats = synchronized(lock) {
         CrystalRequireCacheStats(nodeBuilds, closureBuilds, fullInvalidations, targetedInvalidations)
@@ -439,10 +445,12 @@ internal class CrystalRequireGraphService private constructor(
         })
         project.messageBus.connect(parentDisposable).subscribe(RunManagerListener.TOPIC, object : RunManagerListener {
             override fun runConfigurationSelected(settings: RunnerAndConfigurationSettings?) {
+                sessionEpoch.incrementAndGet()
                 DaemonCodeAnalyzer.getInstance(project).restart("Crystal program entry selected")
             }
 
             override fun runConfigurationChanged(settings: RunnerAndConfigurationSettings) {
+                sessionEpoch.incrementAndGet()
                 DaemonCodeAnalyzer.getInstance(project).restart("Crystal program configuration changed")
             }
         })

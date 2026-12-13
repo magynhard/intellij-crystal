@@ -4,7 +4,11 @@ import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.psi.*
 import com.intellij.psi.search.GlobalSearchScope
+import com.intellij.psi.util.CachedValueProvider
+import com.intellij.psi.util.CachedValuesManager
+import com.intellij.psi.util.PsiModificationTracker
 import com.intellij.psi.util.PsiTreeUtil
+import java.util.concurrent.ConcurrentHashMap
 import de.magynhard.crystal.analysis.CrystalConstructorResolution
 import de.magynhard.crystal.analysis.CrystalRequireGraphService
 import de.magynhard.crystal.analysis.CrystalEffectiveSourceSet
@@ -308,14 +312,20 @@ class CrystalReference(
         // every sibling file (including .sh build scripts), freezing the IDE for
         // tens of seconds on Ctrl+B / identifier highlighting.
         while (scope != null && scope !== containingFile) {
-            // Walk siblings before the reference looking for assignments like "name = ..."
-            var sibling = scope.prevSibling
-            while (sibling != null) {
-                val assignment = findAssignmentWithName(sibling, name)
-                if (assignment != null) return assignment
-                val groupedOrMulti = findGroupedOrMultiDeclaration(sibling, name)
-                if (groupedOrMulti != null) return groupedOrMulti
-                sibling = sibling.prevSibling
+            val scopeParent = scope.parent
+            if (isIndexedSiblingContainer(scopeParent)) {
+                val found = findPrecedingBindingInContainer(containingFile, scopeParent, scope, name)
+                if (found != null) return found
+            } else {
+                // Walk siblings before the reference looking for assignments like "name = ..."
+                var sibling = scope.prevSibling
+                while (sibling != null) {
+                    val assignment = findAssignmentWithName(sibling, name)
+                    if (assignment != null) return assignment
+                    val groupedOrMulti = findGroupedOrMultiDeclaration(sibling, name)
+                    if (groupedOrMulti != null) return groupedOrMulti
+                    sibling = sibling.prevSibling
+                }
             }
             // Bindings declared by an ancestor construct whose body contains
             // the reference: `for x in …` loop variables, `rescue e` bindings.
@@ -484,6 +494,109 @@ class CrystalReference(
             if (result != null) return result
         }
         return null
+    }
+
+    private fun isIndexedSiblingContainer(element: PsiElement?): Boolean =
+        element is CrystalStatementList ||
+            element is CrystalClassBody ||
+            element is PsiFile
+
+    private fun findPrecedingBindingInContainer(
+        containingFile: PsiFile,
+        container: PsiElement,
+        scope: PsiElement,
+        targetName: String,
+    ): PsiElement? {
+        val cache = CachedValuesManager.getCachedValue(containingFile) {
+            CachedValueProvider.Result.create(
+                ConcurrentHashMap<PsiElement, Map<String, List<Pair<Int, PsiElement>>>>(),
+                PsiModificationTracker.MODIFICATION_COUNT,
+            )
+        }
+        val byName = cache.computeIfAbsent(container) { buildContainerBindingsIndex(it) }
+        val entries = byName[targetName] ?: return null
+        val scopeStart = scope.textRange.startOffset
+        var lo = 0
+        var hi = entries.lastIndex
+        var best = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (entries[mid].first < scopeStart) {
+                best = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return if (best >= 0) entries[best].second else null
+    }
+
+    private fun buildContainerBindingsIndex(container: PsiElement): Map<String, List<Pair<Int, PsiElement>>> {
+        val byName = HashMap<String, MutableList<Pair<Int, PsiElement>>>()
+        val siblingBindings = HashMap<String, PsiElement>()
+        for (sibling in container.children) {
+            siblingBindings.clear()
+            collectAssignments(sibling, siblingBindings)
+            collectGroupedOrMulti(sibling, siblingBindings)
+            if (siblingBindings.isEmpty()) continue
+            val startOffset = sibling.textRange.startOffset
+            for ((bindingName, target) in siblingBindings) {
+                byName.getOrPut(bindingName) { mutableListOf() }.add(startOffset to target)
+            }
+        }
+        return byName
+    }
+
+    private fun collectAssignments(element: PsiElement, result: MutableMap<String, PsiElement>) {
+        if (element is CrystalMethodDefinition || element is CrystalMacroDefinition ||
+            CrystalPsiUtils.isTypeDefinition(element) ||
+            element is PsiFile || element is PsiDirectory
+        ) {
+            return
+        }
+        if (element is CrystalCondition && element.node.findChildByType(CrystalTypes.ASSIGN) != null) {
+            val target = element.node.findChildByType(CrystalTypes.IDENTIFIER)?.psi
+            if (target != null) result.putIfAbsent(target.text, target)
+        }
+        if (element is CrystalAssignment && element is PsiNameIdentifierOwner) {
+            val assignedName = (element as PsiNameIdentifierOwner).name
+            if (assignedName != null) result.putIfAbsent(assignedName, element)
+        }
+        if (element is CrystalPropertyDeclaration &&
+            element.parent is CrystalStatement &&
+            element.instanceVarAccess == null &&
+            element.classVarAccess == null &&
+            element.node.findChildByType(CrystalTypes.SELF) == null
+        ) {
+            val target = element.node.findChildByType(CrystalTypes.IDENTIFIER)?.psi
+            if (target != null) result.putIfAbsent(target.text, target)
+        }
+        for (child in element.children) {
+            collectAssignments(child, result)
+        }
+    }
+
+    private fun collectGroupedOrMulti(element: PsiElement, result: MutableMap<String, PsiElement>) {
+        if (element is CrystalMethodDefinition || element is CrystalMacroDefinition ||
+            CrystalPsiUtils.isTypeDefinition(element) ||
+            element is PsiFile || element is PsiDirectory
+        ) {
+            return
+        }
+        if (element is CrystalGroupedExpression && element.expressionList.size >= 2) {
+            val reference = element.expressionList.first().children.singleOrNull() as? CrystalVariableReference
+            val identifier = reference?.node?.findChildByType(CrystalTypes.IDENTIFIER)?.psi
+            if (identifier != null) result.putIfAbsent(identifier.text, identifier)
+        }
+        if (element is CrystalMultiAssignment) {
+            for (target in element.multiAssignTargetList) {
+                val local = CrystalPsiUtils.multiAssignTargetLocal(target)?.first
+                if (local != null) result.putIfAbsent(local.text, local)
+            }
+        }
+        for (child in element.children) {
+            collectGroupedOrMulti(child, result)
+        }
     }
 
     override fun handleElementRename(newElementName: String): PsiElement {
