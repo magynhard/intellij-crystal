@@ -1569,4 +1569,19 @@ class CrystalTypeCheckInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testLibFunAcceptsUInt8PointerForCharAliasPointerAndRejectsInt32Pointer() {
+        myFixture.configureByText("sha1_lib.cr", """
+            lib LibCrypto
+              alias Char = UInt8
+              fun sha1(d : Char*, n : Int32) : Char*
+            end
+
+            def digest(data : UInt8*, bad : Int32*)
+              LibCrypto.sha1(data, 4)
+              LibCrypto.sha1(<error descr="Type mismatch: expected 'Char*', got 'Pointer(Int32)'">bad</error>, 4)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

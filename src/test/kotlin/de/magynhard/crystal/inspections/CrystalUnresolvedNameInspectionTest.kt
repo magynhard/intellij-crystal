@@ -11,6 +11,27 @@ class CrystalUnresolvedNameInspectionTest : BasePlatformTestCase() {
 
     // ==================== Bare identifiers ====================
 
+    fun testInheritedNestedTypeFromSuperclassStaysCleanWhileMissingStillWarns() {
+        myFixture.configureByText("udp_socket.cr", """
+            class Socket
+              enum Family
+                INET
+              end
+            end
+
+            class IPSocket < Socket
+            end
+
+            class UDPSocket < IPSocket
+              def initialize(family : Family = Family::INET)
+                puts family
+                <warning descr="Cannot find 'MissingNested'">MissingNested</warning>.new
+              end
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
     fun testOutArgumentDeclaresLocalVariableForFollowingReads() {
         myFixture.configureByText("pcre_out.cr", """
             lib LibPCRE

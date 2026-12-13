@@ -1421,6 +1421,22 @@ class CrystalTypeSetResolverTest : BasePlatformTestCase() {
         assertEquals(listOf("Bool"), (session.resolve(refs[100]) as CrystalTypeResolution.Known).types.map { it.name })
     }
 
+    fun testMethodReturnInsideWhileLoopIncludesReturnedType() {
+        assertTypes(
+            """
+                def find_item(flag : Bool)
+                  while flag
+                    return "found"
+                  end
+                end
+                x = find_item(true)
+                <caret>x
+            """.trimIndent(),
+            "String",
+            "Nil",
+        )
+    }
+
     private fun assertUnknown(source: String) {
         assertEquals(CrystalTypeResolution.Unknown, resolve(source))
     }

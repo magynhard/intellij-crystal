@@ -4133,6 +4133,9 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         }
         statement.ifStatement?.let { return analyzeIf(it) }
         statement.unlessStatement?.let { return analyzeUnless(it) }
+        statement.whileStatement?.let { return analyzeLoop(it.statementList) }
+        statement.untilStatement?.let { return analyzeLoop(it.statementList) }
+        statement.forStatement?.let { return analyzeLoop(it.statementList) }
         statement.beginStatement?.let { begin ->
             return analyzeProtectedBody(begin.statementList, begin.rescueClauseList, begin.elseClause, begin.ensureClause)
         }
@@ -4155,6 +4158,13 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             (statement.elseClause?.statementList?.let { listOf(analyzeStatementList(it)) }
                 ?: listOf(ExecutionResult(emptyList(), knownType("Nil"), true)))
     )
+
+    private fun analyzeLoop(body: CrystalStatementList?): ExecutionResult {
+        val bodyExec = analyzeStatementList(body)
+        // A loop body may execute zero times (evaluating to Nil) or exit via
+        // an explicit `return` inside the body; include both in method returns.
+        return ExecutionResult(bodyExec.returns, knownType("Nil"), true)
+    }
 
     private fun analyzeCase(statement: CrystalCaseStatement): ExecutionResult {
         val branches = significantChildren(statement).mapNotNull {

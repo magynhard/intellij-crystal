@@ -144,7 +144,8 @@ internal fun isLibFunImplicitConversion(
 ): Boolean {
     val pointee = pointerPointee(paramType) ?: return false
     if (argType == "Nil") return true
-    if (argType != "String") return false
+    val argPointee = pointerPointee(argType)
+    if (argType != "String" && argPointee != "UInt8") return false
     if (pointee == "UInt8") return true
     return resolvesToUInt8(pointee, context, funs)
 }

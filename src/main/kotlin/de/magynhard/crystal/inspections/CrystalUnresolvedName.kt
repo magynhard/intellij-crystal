@@ -206,9 +206,21 @@ object CrystalUnresolvedName {
     ): Boolean {
         return try {
             val identities = typeLookupIdentities(name, context)
-            CrystalRequireVisibility.isTypeQualifiedNameVisible(
+            if (CrystalRequireVisibility.isTypeQualifiedNameVisible(
+                    name,
+                    identities,
+                    context.project,
+                    allScope(context),
+                    sources,
+                )
+            ) {
+                return true
+            }
+            if (name.startsWith("::") || isAbsoluteTypeReference(context)) return false
+            val inheritedIdentities = inheritedNestedTypeIdentities(name, context)
+            inheritedIdentities.isNotEmpty() && CrystalRequireVisibility.isTypeQualifiedNameVisible(
                 name,
-                identities,
+                inheritedIdentities,
                 context.project,
                 allScope(context),
                 sources,
@@ -216,6 +228,23 @@ object CrystalUnresolvedName {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    private fun inheritedNestedTypeIdentities(name: String, context: PsiElement): List<String> {
+        val clean = name.substringBefore("(").removePrefix("::")
+        if (clean.isEmpty()) return emptyList()
+        val enclosing = CrystalPsiUtils.getEnclosingType(context) ?: return emptyList()
+        val enclosingQualified = CrystalPsiUtils.stubAwareQualifiedName(enclosing) ?: return emptyList()
+        val session = CrystalTypeSetResolver.session(context)
+        val identity = session.resolveType(enclosingQualified, context) ?: return emptyList()
+        val ancestors = session.collectInstanceAncestorDeclarations(identity).declarations
+        if (ancestors.isEmpty()) return emptyList()
+        return ancestors.asSequence()
+            .mapNotNull { CrystalPsiUtils.stubAwareQualifiedName(it) }
+            .filter { it != enclosingQualified }
+            .distinct()
+            .map { "$it::$clean" }
+            .toList()
     }
 
     private fun typeLookupIdentities(name: String, context: PsiElement): List<String> {
