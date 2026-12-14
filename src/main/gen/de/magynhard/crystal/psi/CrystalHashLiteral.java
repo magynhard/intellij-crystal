@@ -11,6 +11,9 @@ public interface CrystalHashLiteral extends PsiElement {
   CrystalHashEntryList getHashEntryList();
 
   @NotNull
+  List<CrystalHeredocBodies> getHeredocBodiesList();
+
+  @NotNull
   List<CrystalTypeReference> getTypeReferenceList();
 
 }

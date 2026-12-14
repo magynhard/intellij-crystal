@@ -10,8 +10,8 @@ public interface CrystalTupleLiteral extends PsiElement {
   @NotNull
   CrystalExpressionList getExpressionList();
 
-  @Nullable
-  CrystalHeredocBodies getHeredocBodies();
+  @NotNull
+  List<CrystalHeredocBodies> getHeredocBodiesList();
 
   @NotNull
   List<CrystalMacroControl> getMacroControlList();

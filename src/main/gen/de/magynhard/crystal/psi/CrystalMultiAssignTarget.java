@@ -20,6 +20,9 @@ public interface CrystalMultiAssignTarget extends PsiElement {
   List<CrystalDotCallAccess> getDotCallAccessList();
 
   @Nullable
+  CrystalGroupedExpression getGroupedExpression();
+
+  @Nullable
   CrystalInstanceVarAccess getInstanceVarAccess();
 
   @Nullable

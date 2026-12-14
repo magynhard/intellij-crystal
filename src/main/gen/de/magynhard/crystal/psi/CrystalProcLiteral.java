@@ -7,6 +7,12 @@ import com.intellij.psi.PsiElement;
 
 public interface CrystalProcLiteral extends PsiElement {
 
+  @Nullable
+  CrystalElseClause getElseClause();
+
+  @Nullable
+  CrystalEnsureClause getEnsureClause();
+
   @NotNull
   List<CrystalMacroControl> getMacroControlList();
 
@@ -15,6 +21,9 @@ public interface CrystalProcLiteral extends PsiElement {
 
   @Nullable
   CrystalParameterList getParameterList();
+
+  @NotNull
+  List<CrystalRescueClause> getRescueClauseList();
 
   @Nullable
   CrystalStatementList getStatementList();

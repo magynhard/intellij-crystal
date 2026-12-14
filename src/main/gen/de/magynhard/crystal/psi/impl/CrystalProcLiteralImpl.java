@@ -28,6 +28,18 @@ public class CrystalProcLiteralImpl extends ASTWrapperPsiElement implements Crys
   }
 
   @Override
+  @Nullable
+  public CrystalElseClause getElseClause() {
+    return PsiTreeUtil.getChildOfType(this, CrystalElseClause.class);
+  }
+
+  @Override
+  @Nullable
+  public CrystalEnsureClause getEnsureClause() {
+    return PsiTreeUtil.getChildOfType(this, CrystalEnsureClause.class);
+  }
+
+  @Override
   @NotNull
   public List<CrystalMacroControl> getMacroControlList() {
     return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalMacroControl.class);
@@ -43,6 +55,12 @@ public class CrystalProcLiteralImpl extends ASTWrapperPsiElement implements Crys
   @Nullable
   public CrystalParameterList getParameterList() {
     return PsiTreeUtil.getChildOfType(this, CrystalParameterList.class);
+  }
+
+  @Override
+  @NotNull
+  public List<CrystalRescueClause> getRescueClauseList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalRescueClause.class);
   }
 
   @Override

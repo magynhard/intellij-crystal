@@ -43,7 +43,28 @@ import com.intellij.psi.TokenType;
   }
   private final java.util.ArrayDeque<PendingHeredoc> pendingHeredocs = new java.util.ArrayDeque<>();
 
-  // State stack for nested string interpolation
+  // State stack for nested string interpolation and nested percent literals
+  // (e.g. `%(... #{%w[A B][i]} ...)`).
+  private static final class PercentState {
+    final int depth;
+    final char openChar;
+    final char closeChar;
+    final IElementType tokenType;
+    final boolean wordArray;
+    final boolean interpolation;
+    final boolean allowEscapes;
+    PercentState(int depth, char openChar, char closeChar, IElementType tokenType,
+                 boolean wordArray, boolean interpolation, boolean allowEscapes) {
+      this.depth = depth;
+      this.openChar = openChar;
+      this.closeChar = closeChar;
+      this.tokenType = tokenType;
+      this.wordArray = wordArray;
+      this.interpolation = interpolation;
+      this.allowEscapes = allowEscapes;
+    }
+  }
+  private final java.util.ArrayDeque<PercentState> percentStack = new java.util.ArrayDeque<>();
   private final java.util.ArrayDeque<Integer> stateStack = new java.util.ArrayDeque<>();
   private final java.util.ArrayDeque<Integer> depthStack = new java.util.ArrayDeque<>();
 
@@ -431,6 +452,7 @@ import com.intellij.psi.TokenType;
     return interpolationDepth > 0
         || macroInterpBraceDepth > 0
         || percentDepth > 0
+        || !percentStack.isEmpty()
         || !heredocId.isEmpty()
         || heredocReturnState != YYINITIAL
         || !pendingHeredocs.isEmpty()
@@ -452,6 +474,7 @@ import com.intellij.psi.TokenType;
     percentWordArray = false;
     percentInterpolation = false;
     percentAllowEscapes = true;
+    percentStack.clear();
     heredocId = "";
     heredocIndented = false;
     heredocRaw = false;
@@ -466,6 +489,51 @@ import com.intellij.psi.TokenType;
     macroControlDepth = 0;
     macroNestingLevel = 0;
     macroBodyBuffer.setLength(0);
+  }
+
+  private IElementType enterPercentLiteral(
+      char open,
+      IElementType tokenType,
+      boolean interpolation,
+      boolean wordArray,
+      boolean allowEscapes,
+      IElementType beginToken) {
+    if (percentDepth > 0) {
+      percentStack.push(new PercentState(
+          percentDepth, percentOpenChar, percentCloseChar,
+          percentTokenType, percentWordArray, percentInterpolation, percentAllowEscapes));
+    }
+    percentOpenChar = open;
+    percentCloseChar = closingChar(open);
+    percentDepth = 1;
+    percentTokenType = tokenType;
+    percentInterpolation = interpolation;
+    percentWordArray = wordArray;
+    percentAllowEscapes = allowEscapes;
+    pushState(PERCENT_LITERAL);
+    return beginToken;
+  }
+
+  private IElementType exitPercentLiteral() {
+    IElementType endToken = percentWordArray
+        ? CrystalTypes.PERCENT_WORD_ARRAY_END
+        : (percentTokenType == CrystalTypes.SYMBOL_LITERAL
+            ? CrystalTypes.PERCENT_SYMBOL_END
+            : CrystalTypes.PERCENT_LITERAL_END);
+    if (!percentStack.isEmpty()) {
+      PercentState prev = percentStack.pop();
+      percentDepth = prev.depth;
+      percentOpenChar = prev.openChar;
+      percentCloseChar = prev.closeChar;
+      percentTokenType = prev.tokenType;
+      percentWordArray = prev.wordArray;
+      percentInterpolation = prev.interpolation;
+      percentAllowEscapes = prev.allowEscapes;
+    } else {
+      percentDepth = 0;
+    }
+    popState();
+    return endToken;
   }
 
   private static char closingChar(char open) {
@@ -527,7 +595,9 @@ import com.intellij.psi.TokenType;
    */
   private boolean percentStartsMethodName() {
     int i = zzStartRead - 1;
-    while (i >= 0 && Character.isWhitespace(zzBuffer.charAt(i))) i--;
+    // Only horizontal whitespace: a newline separates statements, and a `# comment.`
+    // ending with a period on the preceding line must never turn `%(...)` into `%`.
+    while (i >= 0 && (zzBuffer.charAt(i) == ' ' || zzBuffer.charAt(i) == '\t')) i--;
     if (i < 0) return false;
     if (zzBuffer.charAt(i) == '.') return true;
     int end = i + 1;
@@ -1053,7 +1123,7 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   {DEC_INT} "." {DEC_INT} (("e" | "E") ("+" | "-")? {DEC_INT})? {FLOAT_SUFFIX}  { return CrystalTypes.FLOAT_LITERAL; }
   {DEC_INT} ("e" | "E") ("+" | "-")? {DEC_INT} {FLOAT_SUFFIX}                    { return CrystalTypes.FLOAT_LITERAL; }
   {DEC_INT} "_"? "f" ("32" | "64")                                                { return CrystalTypes.FLOAT_LITERAL; }
-  {DEC_INT}            { return CrystalTypes.INTEGER_LITERAL; }
+  {INTEGER}            { return CrystalTypes.INTEGER_LITERAL; }
   // Invalid multi-character single-quote string (same guard as YYINITIAL)
   "'" [^'\\] [^'\r\n] [^'\r\n]* "'" { return TokenType.BAD_CHARACTER; }
   {CHAR_LITERAL}       { return CrystalTypes.CHAR_LITERAL; }
@@ -1106,93 +1176,18 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   // expected, got '%'". Mirrors the MACRO_INTERPOLATION rule; like there,
   // a tight `obj.%(...)` method call keeps its old shape (documented
   // boundary, consistent across both interpolation states).
-  "%w" [\(\[\{<|]      {
-                          char c = yycharat(yylength() - 1);
-                          percentOpenChar = c;
-                          percentCloseChar = closingChar(c);
-                          percentDepth = 1;
-                          percentTokenType = CrystalTypes.STRING_LITERAL;
-                          percentInterpolation = false;
-                          percentWordArray = true;
-                          percentAllowEscapes = false;
-                          pushState(PERCENT_LITERAL);
-                          return CrystalTypes.PERCENT_WORD_ARRAY_BEGIN;
-                        }
-  "%W" [\(\[\{<|]      {
-                          char c = yycharat(yylength() - 1);
-                          percentOpenChar = c;
-                          percentCloseChar = closingChar(c);
-                          percentDepth = 1;
-                          percentTokenType = CrystalTypes.STRING_LITERAL;
-                          percentInterpolation = true;
-                          percentWordArray = true;
-                          percentAllowEscapes = true;
-                          pushState(PERCENT_LITERAL);
-                          return CrystalTypes.PERCENT_WORD_ARRAY_BEGIN;
-                        }
-  "%i" [\(\[\{<|]      {
-                          char c = yycharat(yylength() - 1);
-                          percentOpenChar = c;
-                          percentCloseChar = closingChar(c);
-                          percentDepth = 1;
-                          percentTokenType = CrystalTypes.SYMBOL_LITERAL;
-                          percentInterpolation = false;
-                          percentWordArray = true;
-                          percentAllowEscapes = false;
-                          pushState(PERCENT_LITERAL);
-                          return CrystalTypes.PERCENT_SYMBOL_BEGIN;
-                        }
-  "%I" [\(\[\{<|]      {
-                          char c = yycharat(yylength() - 1);
-                          percentOpenChar = c;
-                          percentCloseChar = closingChar(c);
-                          percentDepth = 1;
-                          percentTokenType = CrystalTypes.SYMBOL_LITERAL;
-                          percentInterpolation = true;
-                          percentWordArray = true;
-                          percentAllowEscapes = true;
-                          pushState(PERCENT_LITERAL);
-                          return CrystalTypes.PERCENT_SYMBOL_BEGIN;
-                        }
-  "%Q" [\(\[\{<|]      {
-                          char c = yycharat(yylength() - 1);
-                          percentOpenChar = c;
-                          percentCloseChar = closingChar(c);
-                          percentDepth = 1;
-                          percentTokenType = CrystalTypes.STRING_LITERAL;
-                          percentInterpolation = true;
-                          percentWordArray = false;
-                          percentAllowEscapes = true;
-                          pushState(PERCENT_LITERAL);
-                          return CrystalTypes.PERCENT_LITERAL_BEGIN;
-                        }
+  "%w" [\(\[\{<|]      { return enterPercentLiteral(yycharat(yylength() - 1), CrystalTypes.STRING_LITERAL, false, true, false, CrystalTypes.PERCENT_WORD_ARRAY_BEGIN); }
+  "%W" [\(\[\{<|]      { return enterPercentLiteral(yycharat(yylength() - 1), CrystalTypes.STRING_LITERAL, true, true, true, CrystalTypes.PERCENT_WORD_ARRAY_BEGIN); }
+  "%i" [\(\[\{<|]      { return enterPercentLiteral(yycharat(yylength() - 1), CrystalTypes.SYMBOL_LITERAL, false, true, false, CrystalTypes.PERCENT_SYMBOL_BEGIN); }
+  "%I" [\(\[\{<|]      { return enterPercentLiteral(yycharat(yylength() - 1), CrystalTypes.SYMBOL_LITERAL, true, true, true, CrystalTypes.PERCENT_SYMBOL_BEGIN); }
+  "%Q" [\(\[\{<|]      { return enterPercentLiteral(yycharat(yylength() - 1), CrystalTypes.STRING_LITERAL, true, false, true, CrystalTypes.PERCENT_LITERAL_BEGIN); }
   "%q" [\(\[\{<|]      {
                           // Raw percent string (`spec/expectations_spec.cr`
                           // interpolates `#{%q(a\tb\nc).inspect}`): no escapes,
                           // no interpolation, exactly like YYINITIAL's `%q`.
-                          char c = yycharat(yylength() - 1);
-                          percentOpenChar = c;
-                          percentCloseChar = closingChar(c);
-                          percentDepth = 1;
-                          percentTokenType = CrystalTypes.STRING_LITERAL;
-                          percentInterpolation = false;
-                          percentWordArray = false;
-                          percentAllowEscapes = false;
-                          pushState(PERCENT_LITERAL);
-                          return CrystalTypes.PERCENT_LITERAL_BEGIN;
+                          return enterPercentLiteral(yycharat(yylength() - 1), CrystalTypes.STRING_LITERAL, false, false, false, CrystalTypes.PERCENT_LITERAL_BEGIN);
                         }
-  "%" [\(\[\{<|]      {
-                          char c = yycharat(yylength() - 1);
-                          percentOpenChar = c;
-                          percentCloseChar = closingChar(c);
-                          percentDepth = 1;
-                          percentTokenType = CrystalTypes.STRING_LITERAL;
-                          percentInterpolation = true;
-                          percentWordArray = false;
-                          percentAllowEscapes = true;
-                          pushState(PERCENT_LITERAL);
-                          return CrystalTypes.PERCENT_LITERAL_BEGIN;
-                        }
+  "%" [\(\[\{<|]      { return enterPercentLiteral(yycharat(yylength() - 1), CrystalTypes.STRING_LITERAL, true, false, true, CrystalTypes.PERCENT_LITERAL_BEGIN); }
   "<"                  { return CrystalTypes.LT; }
   ">"                  { return CrystalTypes.GT; }
   "&"                  { return CrystalTypes.AMPERSAND; }
@@ -1213,22 +1208,13 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   [\)\]\}>|] [imx]+    {
                           char c = yycharat(0);
                           if (c == percentCloseChar && percentTokenType == CrystalTypes.REGEX_LITERAL && percentDepth == 1) {
-                            percentDepth = 0;
-                            popState();
-                            return CrystalTypes.PERCENT_LITERAL_END;
+                            return exitPercentLiteral();
                           }
                           yypushback(yylength() - 1);
                           if (c == percentCloseChar) {
                             percentDepth--;
                             if (percentDepth == 0) {
-                              popState();
-                              if (percentWordArray) {
-                                return CrystalTypes.PERCENT_WORD_ARRAY_END;
-                              }
-                              if (percentTokenType == CrystalTypes.SYMBOL_LITERAL) {
-                                return CrystalTypes.PERCENT_SYMBOL_END;
-                              }
-                              return CrystalTypes.PERCENT_LITERAL_END;
+                              return exitPercentLiteral();
                             }
                             return percentTokenType;
                           }
@@ -1240,14 +1226,7 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
                           if (c == percentCloseChar) {
                             percentDepth--;
                             if (percentDepth == 0) {
-                              popState();
-                              if (percentWordArray) {
-                                return CrystalTypes.PERCENT_WORD_ARRAY_END;
-                              }
-                              if (percentTokenType == CrystalTypes.SYMBOL_LITERAL) {
-                                return CrystalTypes.PERCENT_SYMBOL_END;
-                              }
-                              return CrystalTypes.PERCENT_LITERAL_END;
+                              return exitPercentLiteral();
                             }
                             return percentTokenType;
                           } else if (c == percentOpenChar && percentOpenChar != '|') {

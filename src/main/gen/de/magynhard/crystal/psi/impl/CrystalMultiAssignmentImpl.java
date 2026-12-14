@@ -47,6 +47,12 @@ public class CrystalMultiAssignmentImpl extends ASTWrapperPsiElement implements 
 
   @Override
   @NotNull
+  public List<CrystalNestedAssignment> getNestedAssignmentList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalNestedAssignment.class);
+  }
+
+  @Override
+  @NotNull
   public List<CrystalNestedIndexedAssignment> getNestedIndexedAssignmentList() {
     return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalNestedIndexedAssignment.class);
   }

@@ -59,6 +59,12 @@ public class CrystalIndexedAssignmentImpl extends ASTWrapperPsiElement implement
 
   @Override
   @Nullable
+  public CrystalGroupedExpression getGroupedExpression() {
+    return PsiTreeUtil.getChildOfType(this, CrystalGroupedExpression.class);
+  }
+
+  @Override
+  @Nullable
   public CrystalHeredocBodies getHeredocBodies() {
     return PsiTreeUtil.getChildOfType(this, CrystalHeredocBodies.class);
   }

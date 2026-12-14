@@ -10,6 +10,9 @@ public interface CrystalArrayLiteral extends PsiElement {
   @Nullable
   CrystalExpressionList getExpressionList();
 
+  @NotNull
+  List<CrystalHeredocBodies> getHeredocBodiesList();
+
   @Nullable
   CrystalTypeReference getTypeReference();
 

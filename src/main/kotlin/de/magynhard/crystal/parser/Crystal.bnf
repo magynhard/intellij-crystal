@@ -981,7 +981,7 @@ nested_assignment ::= variable assign_op NLS (nested_assignment | nested_indexed
 // CrystalAssignment into lists (GrammarKit @NotNull inference).
 nested_indexed_assignment ::= indexed_assignment_target (LBRACKET indexed_assignment_index RBRACKET)+ assign_op NLS (indexed_assignment | nested_assignment | expression)
 
-yield_statement ::= YIELD [LPAREN argument_list RPAREN | bare_argument_list] [postfix_modifier] [heredoc_bodies] {pin=1}
+yield_statement ::= YIELD [&<<isTokenTightAfterPreviousToken>> LPAREN argument_list RPAREN | bare_argument_list | LPAREN argument_list RPAREN] [postfix_modifier] [heredoc_bodies] {pin=1}
 // Yield in expression position may pass multiple values (`memo = found ? (yield memo, elem) : elem`).
 // PEG longest-match-first: the single-expression form is tried BEFORE the parenthesized
 // argument list, so `yield (a) + b` still parses as one argument expression; when a
@@ -1030,7 +1030,7 @@ assignment ::= variable assign_op NLS (assignment | nested_indexed_assignment | 
 // expression when no assignment operator follows the brackets.
 indexed_assignment ::= indexed_assignment_target (LBRACKET indexed_assignment_index RBRACKET)+ assign_op NLS (indexed_assignment | nested_assignment | expression) [postfix_modifier] [heredoc_bodies]
 
-private indexed_assignment_target ::= assignment_target dot_call_access*
+private indexed_assignment_target ::= (grouped_expression | assignment_target) dot_call_access*
 
 private indexed_assignment_index ::= assignment | argument_list
 
@@ -1079,7 +1079,7 @@ private multi_assign_indexed_target ::= indexed_assignment_target (LBRACKET inde
 private multi_assign_member_target ::= multi_assign_member_root (DOT multi_assign_member_name)+
 private multi_assign_member_root ::= SELF | variable | CONSTANT
 private multi_assign_member_name ::= IDENTIFIER | CONSTANT | keyword_as_method | macro_interpolation
-private multi_assign_values ::= (nested_indexed_assignment | expression) (COMMA (nested_indexed_assignment | expression))*
+private multi_assign_values ::= (nested_indexed_assignment | nested_assignment | expression) (COMMA (nested_indexed_assignment | nested_assignment | expression))*
 
 constant_assignment ::= CONSTANT ASSIGN NLS expression [postfix_modifier] [heredoc_bodies] {
   pin=2
@@ -1231,6 +1231,7 @@ bracket_call_access ::= &<<isTokenTightAfterPreviousToken>> LBRACKET [argument_l
 
 private postfix_op ::= NLS DOT (AS | AS_QUESTION | IS_A) LPAREN type_reference RPAREN
                      | NLS bang_suffix
+                     | NLS DOT LBRACKET argument_list RBRACKET [&<<isTokenTightAfterPreviousToken>> QUESTION]
                       // PEG: member assignment must precede ordinary dot-call access, otherwise
                       // `config.server ||= value` commits to `.server` and strands the assign op.
                       // Plain ASSIGN covers setter calls as nested assignment values
@@ -1398,9 +1399,9 @@ private keyword_identifier ::= ABSTRACT | ALIAS | ALIGNOF | ANNOTATION | AS | AS
 // expression is expected (`self[x || return nil]?`, `cond && break`). Statement
 // positions keep their dedicated return/break/next statements — this alternative
 // only engages when RETURN/BREAK/NEXT appears mid-expression.
-private control_flow_expression ::= RETURN [abrupt_value_list]
-                                   | BREAK [abrupt_value_list]
-                                   | NEXT [abrupt_value_list]
+private control_flow_expression ::= RETURN [!IF !UNLESS !WHILE !UNTIL abrupt_value_list]
+                                   | BREAK [!IF !UNLESS !WHILE !UNTIL abrupt_value_list]
+                                   | NEXT [!IF !UNLESS !WHILE !UNTIL abrupt_value_list]
 
 private primary_expression ::= grouped_expression
                              | control_flow_expression
@@ -1768,6 +1769,7 @@ private bare_postfix_expression ::= bare_primary_expression bare_postfix_op*
 
 private bare_postfix_op ::= NLS DOT (AS | AS_QUESTION | IS_A) LPAREN type_reference RPAREN
                            | NLS bang_suffix
+                           | NLS DOT LBRACKET argument_list RBRACKET [&<<isTokenTightAfterPreviousToken>> QUESTION]
                            // Brace blocks bind to the nearest call (`assert_prints
                            // JSON.build { |json| ... }, expected` keeps the block
                            // on `build` so the trailing arguments survive); this
@@ -1872,8 +1874,8 @@ brace_block ::= LBRACE [PIPE NLS parameter_list NLS PIPE] [block_statement_list]
 // parameter list and accepts `do` directly (parser.cr:1959-1963). The body
 // stays optional exactly like the parenthesized `do` form.
 proc_literal ::= ARROW LPAREN proc_parameter_trivia parameter_list proc_parameter_trivia RPAREN [COLON type_reference] LBRACE statement_list RBRACE
-               | ARROW LPAREN proc_parameter_trivia parameter_list proc_parameter_trivia RPAREN [COLON type_reference] DO [statement_list] END
-               | ARROW [COLON type_reference] DO [statement_list] END
+               | ARROW LPAREN proc_parameter_trivia parameter_list proc_parameter_trivia RPAREN [COLON type_reference] DO [statement_list] rescue_clause* [else_clause] [ensure_clause] END
+               | ARROW [COLON type_reference] DO [statement_list] rescue_clause* [else_clause] [ensure_clause] END
                | ARROW [COLON type_reference] LBRACE statement_list RBRACE
                | ARROW (INSTANCE_VAR | CLASS_VAR) DOT (IDENTIFIER | CONSTANT) [LPAREN type_reference (COMMA type_reference)* RPAREN]
                | ARROW [DOUBLE_COLON] (CONSTANT (DOUBLE_COLON CONSTANT)* | IDENTIFIER | macro_interpolation) [DOT (IDENTIFIER | CONSTANT)] [LPAREN type_reference (COMMA type_reference)* RPAREN] {pin=1}
@@ -2005,7 +2007,7 @@ operator_symbol ::= COLON &<<isTokenTightAfterPreviousToken>> (PLUS | MINUS | ST
                            | PIPE | CARET | TILDE | PERCENT
                            | LBRACKET RBRACKET [ASSIGN | QUESTION])
 
-array_literal ::= LBRACKET NLS [array_element_list] NLS RBRACKET [OF type_reference]
+array_literal ::= LBRACKET NLS [interleaved_heredoc_bodies NLS] [array_element_list] [interleaved_heredoc_bodies] NLS RBRACKET [OF type_reference]
 
 // Array elements admit type declarations (`operands: [value : Int64]` in
 // instructions.cr): the compiler reads elements with parse_op_assign_no_control
@@ -2018,11 +2020,11 @@ array_literal ::= LBRACKET NLS [array_element_list] NLS RBRACKET [OF type_refere
 // PROPERTY_DECLARATION PSI so resolution and inspections treat the declared
 // name identically. Other expression_list positions (case/in, tuples, typed
 // literals) are untouched: no compiler evidence covers them.
-array_element_list ::= macro_argument_trivia array_element (macro_argument_trivia COMMA macro_argument_trivia array_element)* [COMMA macro_argument_trivia] {elementType=expression_list}
+array_element_list ::= macro_argument_trivia array_element (macro_argument_trivia COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia] array_element)* [COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia]] {elementType=expression_list}
 private array_element ::= array_type_declaration | expression
 array_type_declaration ::= (instance_var_access | class_var_access | IDENTIFIER) COLON type_reference [ASSIGN expression] {elementType=property_declaration}
 
-hash_literal ::= LBRACE NLS [hash_entry_list] NLS RBRACE [OF type_reference DOUBLE_ARROW type_reference]
+hash_literal ::= LBRACE NLS [interleaved_heredoc_bodies NLS] [hash_entry_list] [interleaved_heredoc_bodies] NLS RBRACE [OF type_reference DOUBLE_ARROW type_reference]
 
 // Crystal literal instantiation: `HTTP::Headers{...}` (kemal request specs) —
 // a constant type path directly followed by a brace literal instantiates a
@@ -2047,9 +2049,9 @@ private typed_collection_literal ::= type_path [type_arguments] LBRACE NLS [hash
 // admits exactly that shape — a comma-less gap must contain at least one
 // macro_control, so `a: 1 b: 2` stays invalid. It is tried after the plain
 // comma separator (PEG), leaving every previously successful parse untouched.
-hash_entry_list ::= macro_trivia hash_entry (hash_entry_separator hash_entry)* [macro_trivia COMMA] macro_trivia
+hash_entry_list ::= macro_trivia hash_entry (hash_entry_separator hash_entry)* [macro_trivia COMMA [macro_trivia interleaved_heredoc_bodies]] macro_trivia
                    | macro_only_hash_entry_list
-private hash_entry_separator ::= macro_trivia COMMA macro_trivia
+private hash_entry_separator ::= macro_trivia COMMA [macro_trivia interleaved_heredoc_bodies] macro_trivia
                                | NEWLINE* macro_control (NEWLINE | macro_control)* [COMMA] (NEWLINE | macro_control)*
 
 private macro_trivia ::= (NEWLINE | macro_control)*
@@ -2283,12 +2285,12 @@ expression_list ::= macro_argument_trivia expression (macro_argument_trivia COMM
 // Single assignment ONLY — never multi_assignment: `{a, b = 1}` is
 // Tuple[Var, Assign], not a multi-assign (elements parse one by one).
 // Assignment precedes expression so `a` alone never strands a following `=`.
-tuple_literal ::= LBRACE NLS tuple_entry_list [heredoc_bodies] macro_argument_trivia NLS RBRACE
+tuple_literal ::= LBRACE NLS [interleaved_heredoc_bodies NLS] tuple_entry_list [heredoc_bodies] macro_argument_trivia NLS RBRACE
 // Deliberately NOT private: the rule must materialize the shared
 // EXPRESSION_LIST node (like lib_body/parameter_list reuse) so plain tuples
 // keep their exact tree shape and arrays, `in` patterns, and typed
 // collections keep the expression-only rule untouched.
-tuple_entry_list ::= macro_argument_trivia tuple_entry (macro_argument_trivia COMMA macro_argument_trivia tuple_entry)* [COMMA macro_argument_trivia] {elementType=expression_list}
+tuple_entry_list ::= macro_argument_trivia tuple_entry (macro_argument_trivia COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia] tuple_entry)* [COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia]] {elementType=expression_list}
 private tuple_entry ::= nested_indexed_assignment | assignment | expression
 
 // ==================== Helper Rules ====================

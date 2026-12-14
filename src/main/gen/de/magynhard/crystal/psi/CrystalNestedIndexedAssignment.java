@@ -23,6 +23,9 @@ public interface CrystalNestedIndexedAssignment extends PsiElement {
   CrystalExpression getExpression();
 
   @Nullable
+  CrystalGroupedExpression getGroupedExpression();
+
+  @Nullable
   CrystalIndexedAssignment getIndexedAssignment();
 
   @Nullable

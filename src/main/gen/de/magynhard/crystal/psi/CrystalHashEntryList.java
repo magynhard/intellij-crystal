@@ -11,6 +11,9 @@ public interface CrystalHashEntryList extends PsiElement {
   List<CrystalHashEntry> getHashEntryList();
 
   @NotNull
+  List<CrystalHeredocBodies> getHeredocBodiesList();
+
+  @NotNull
   List<CrystalMacroControl> getMacroControlList();
 
 }

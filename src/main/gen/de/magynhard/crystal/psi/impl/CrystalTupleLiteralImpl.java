@@ -34,9 +34,9 @@ public class CrystalTupleLiteralImpl extends ASTWrapperPsiElement implements Cry
   }
 
   @Override
-  @Nullable
-  public CrystalHeredocBodies getHeredocBodies() {
-    return PsiTreeUtil.getChildOfType(this, CrystalHeredocBodies.class);
+  @NotNull
+  public List<CrystalHeredocBodies> getHeredocBodiesList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalHeredocBodies.class);
   }
 
   @Override

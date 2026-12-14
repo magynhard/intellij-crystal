@@ -34,6 +34,12 @@ public class CrystalArrayLiteralImpl extends ASTWrapperPsiElement implements Cry
   }
 
   @Override
+  @NotNull
+  public List<CrystalHeredocBodies> getHeredocBodiesList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalHeredocBodies.class);
+  }
+
+  @Override
   @Nullable
   public CrystalTypeReference getTypeReference() {
     return PsiTreeUtil.getChildOfType(this, CrystalTypeReference.class);

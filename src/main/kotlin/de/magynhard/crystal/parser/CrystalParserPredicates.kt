@@ -106,15 +106,17 @@ object CrystalParserPredicates {
         @Suppress("UNUSED_PARAMETER") level: Int,
     ): Boolean {
         if (builder.tokenType !== CrystalTypes.DOUBLE_COLON) return false
-        if (builder.rawLookup(-1) !== TokenType.WHITE_SPACE) return false
+        val prev = builder.rawLookup(-1) ?: return false
+        if (prev === CrystalTypes.COMMA) return true
+        if (prev !== TokenType.WHITE_SPACE && prev !== CrystalTypes.NEWLINE) return false
         var step = -2
         while (true) {
             val token = builder.rawLookup(step) ?: return false
-            if (token === TokenType.WHITE_SPACE) {
+            if (token === TokenType.WHITE_SPACE || token === CrystalTypes.NEWLINE) {
                 step--
                 continue
             }
-            return token === CrystalTypes.IDENTIFIER
+            return token === CrystalTypes.IDENTIFIER || token === CrystalTypes.COMMA
         }
     }
 

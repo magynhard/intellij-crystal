@@ -59,6 +59,12 @@ public class CrystalNestedIndexedAssignmentImpl extends ASTWrapperPsiElement imp
 
   @Override
   @Nullable
+  public CrystalGroupedExpression getGroupedExpression() {
+    return PsiTreeUtil.getChildOfType(this, CrystalGroupedExpression.class);
+  }
+
+  @Override
+  @Nullable
   public CrystalIndexedAssignment getIndexedAssignment() {
     return PsiTreeUtil.getChildOfType(this, CrystalIndexedAssignment.class);
   }

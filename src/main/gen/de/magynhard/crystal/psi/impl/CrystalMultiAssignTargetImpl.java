@@ -53,6 +53,12 @@ public class CrystalMultiAssignTargetImpl extends ASTWrapperPsiElement implement
 
   @Override
   @Nullable
+  public CrystalGroupedExpression getGroupedExpression() {
+    return PsiTreeUtil.getChildOfType(this, CrystalGroupedExpression.class);
+  }
+
+  @Override
+  @Nullable
   public CrystalInstanceVarAccess getInstanceVarAccess() {
     return PsiTreeUtil.getChildOfType(this, CrystalInstanceVarAccess.class);
   }
