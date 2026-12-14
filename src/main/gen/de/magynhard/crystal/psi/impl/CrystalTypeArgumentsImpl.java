@@ -29,6 +29,12 @@ public class CrystalTypeArgumentsImpl extends ASTWrapperPsiElement implements Cr
 
   @Override
   @NotNull
+  public List<CrystalMacroInterpolation> getMacroInterpolationList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalMacroInterpolation.class);
+  }
+
+  @Override
+  @NotNull
   public List<CrystalTypeReference> getTypeReferenceList() {
     return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalTypeReference.class);
   }

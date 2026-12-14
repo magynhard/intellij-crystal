@@ -8,6 +8,9 @@ import com.intellij.psi.PsiElement;
 public interface CrystalTypeArguments extends PsiElement {
 
   @NotNull
+  List<CrystalMacroInterpolation> getMacroInterpolationList();
+
+  @NotNull
   List<CrystalTypeReference> getTypeReferenceList();
 
 }

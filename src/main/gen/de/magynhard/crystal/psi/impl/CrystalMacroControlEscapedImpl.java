@@ -29,6 +29,12 @@ public class CrystalMacroControlEscapedImpl extends ASTWrapperPsiElement impleme
 
   @Override
   @NotNull
+  public List<CrystalHeredocLiteral> getHeredocLiteralList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalHeredocLiteral.class);
+  }
+
+  @Override
+  @NotNull
   public List<CrystalMacroInterpolation> getMacroInterpolationList() {
     return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalMacroInterpolation.class);
   }

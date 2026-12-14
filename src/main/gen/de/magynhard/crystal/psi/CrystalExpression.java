@@ -128,6 +128,9 @@ public interface CrystalExpression extends PsiElement {
   List<CrystalRequireStatement> getRequireStatementList();
 
   @NotNull
+  List<CrystalSelectStatement> getSelectStatementList();
+
+  @NotNull
   List<CrystalSizeofExpression> getSizeofExpressionList();
 
   @NotNull

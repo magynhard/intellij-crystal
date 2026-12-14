@@ -75,13 +75,13 @@ object CrystalTypeCompatibility {
      * @return true if compatible, false if definite mismatch
      */
     fun isCompatible(argType: String, paramType: String, isUnsuffixedNumericLiteral: Boolean = false): Boolean {
-        val normalizedArg = normalizePointerShorthand(unwrapOuterParens(argType.trim()))
+        val normalizedArg = normalizeTupleShorthand(normalizePointerShorthand(unwrapOuterParens(argType.trim())))
         val argMembers = splitTopLevelUnion(normalizedArg)
         if (argMembers.size > 1) {
             return argMembers.all { isCompatible(it, paramType, isUnsuffixedNumericLiteral) }
         }
 
-        val normalizedParam = normalizeType(paramType)
+        val normalizedParam = normalizeTupleShorthand(normalizeType(paramType))
 
         // Unresolved generic wildcard (CrystalGenericIncludeCompat models a bare
         // generic restriction `X` as its instantiation with `_` type arguments):
@@ -307,8 +307,8 @@ object CrystalTypeCompatibility {
         var start = 0
         for (i in inner.indices) {
             when (inner[i]) {
-                '(' -> depth++
-                ')' -> depth--
+                '(', '{', '[' -> depth++
+                ')', '}', ']' -> depth--
                 ',' -> {
                     if (depth == 0) {
                         result.add(inner.substring(start, i).trim())
@@ -386,5 +386,41 @@ object CrystalTypeCompatibility {
             result[key] = value
         }
         return result
+    }
+
+    /**
+     * Normalizes positional tuple shorthand `{A, B}` to `Tuple(A, B)` so
+     * `Array({String, String})` and `Array(Tuple(String, String))` match in
+     * both directions. Named-tuple shorthand `{a: A}` (top-level `:`) stays
+     * untouched for the structural NamedTuple matcher.
+     */
+    private fun normalizeTupleShorthand(type: String): String {
+        val trimmed = type.trim()
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return trimmed
+        val inner = trimmed.substring(1, trimmed.length - 1)
+        if (inner.isBlank()) return trimmed
+        val parts = splitTopLevel(inner)
+        if (parts.any { hasTopLevelSingleColon(it) }) return trimmed
+        return "Tuple(${parts.joinToString(", ")})"
+    }
+
+    private fun hasTopLevelSingleColon(text: String): Boolean {
+        var depth = 0
+        var i = 0
+        while (i < text.length) {
+            when (text[i]) {
+                '(', '[', '{' -> depth++
+                ')', ']', '}' -> depth--
+                ':' -> if (depth == 0) {
+                    if (i + 1 < text.length && text[i + 1] == ':') {
+                        i += 2
+                        continue
+                    }
+                    return true
+                }
+            }
+            i++
+        }
+        return false
     }
 }

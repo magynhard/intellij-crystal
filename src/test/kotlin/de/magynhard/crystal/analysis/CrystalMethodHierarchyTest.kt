@@ -643,4 +643,42 @@ class CrystalMethodHierarchyTest : BasePlatformTestCase() {
         assertTrue("Fixed-surface def_equals must keep collection complete", modelMissing.complete)
         assertEmpty(modelMissing.methods)
     }
+
+    fun testTypeBodyFlagsClassifyPureNamespaceAndDirectMembers() {
+        val file = myFixture.configureByText(
+            "body_flags.cr",
+            """
+                module PureNamespace
+                  class Inner < Base
+                    include Mixin
+                    extend ClassMixin
+                    getter value : Int32
+                    macro included
+                    end
+                    {% if flag?(:x) %}
+                    {% end %}
+                  end
+                end
+            """.trimIndent(),
+        )
+        val pureModule = com.intellij.psi.util.PsiTreeUtil.findChildOfType(
+            file,
+            de.magynhard.crystal.psi.CrystalModuleDefinition::class.java,
+        )!!
+        val innerClass = com.intellij.psi.util.PsiTreeUtil.findChildOfType(
+            file,
+            de.magynhard.crystal.psi.CrystalClassDefinition::class.java,
+        )!!
+
+        val pureFlags = de.magynhard.crystal.stubs.CrystalTypeBodyFlags.compute(pureModule)
+        assertEquals("Pure namespace wrapper must have 0 bodyFlags", 0, pureFlags)
+
+        val innerFlags = de.magynhard.crystal.stubs.CrystalTypeBodyFlags.compute(innerClass)
+        assertTrue((innerFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_SUPERCLASS) != 0)
+        assertTrue((innerFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_INCLUDE) != 0)
+        assertTrue((innerFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_EXTEND) != 0)
+        assertTrue((innerFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_BODY_CALL) != 0)
+        assertTrue((innerFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_MACRO_DEF) != 0)
+        assertTrue((innerFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_MACRO_CONTROL) != 0)
+    }
 }

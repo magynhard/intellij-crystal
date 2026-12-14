@@ -48,7 +48,7 @@ class CrystalParserDefinition : ParserDefinition {
             // enter the surrounding namespace's indexes; following types survive.
             // v27: generic `record` declarations (`record Name(T), ...`) are
             // recognized by `recordDeclaredName` and indexed as record stubs.
-            override fun getStubVersion(): Int = 27
+            override fun getStubVersion(): Int = 28
         }
     }
 

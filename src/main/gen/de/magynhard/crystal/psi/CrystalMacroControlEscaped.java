@@ -8,6 +8,9 @@ import com.intellij.psi.PsiElement;
 public interface CrystalMacroControlEscaped extends PsiElement {
 
   @NotNull
+  List<CrystalHeredocLiteral> getHeredocLiteralList();
+
+  @NotNull
   List<CrystalMacroInterpolation> getMacroInterpolationList();
 
 }

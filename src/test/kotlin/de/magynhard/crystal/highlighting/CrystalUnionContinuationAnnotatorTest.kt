@@ -40,6 +40,20 @@ class CrystalUnionContinuationAnnotatorTest : BasePlatformTestCase() {
         myFixture.checkHighlighting()
     }
 
+    fun testMultilineUnionInAliasAndGetterIsClean() {
+        myFixture.configureByText("test.cr", """
+            alias Value = String |
+                Int32 |
+                Bool
+
+            class Box
+              getter item : String |
+                  Int32
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
     fun testBackslashContinuationIsClean() {
         myFixture.configureByText("test.cr", """
             begin

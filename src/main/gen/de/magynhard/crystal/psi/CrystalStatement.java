@@ -20,6 +20,9 @@ public interface CrystalStatement extends PsiElement {
   CrystalConstantAssignment getConstantAssignment();
 
   @Nullable
+  CrystalExpression getExpression();
+
+  @Nullable
   CrystalExpressionStatement getExpressionStatement();
 
   @Nullable
@@ -51,6 +54,9 @@ public interface CrystalStatement extends PsiElement {
 
   @Nullable
   CrystalNextStatement getNextStatement();
+
+  @Nullable
+  CrystalPostfixModifier getPostfixModifier();
 
   @Nullable
   CrystalPropertyDeclaration getPropertyDeclaration();

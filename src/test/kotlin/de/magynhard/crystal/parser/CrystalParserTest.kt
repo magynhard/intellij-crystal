@@ -835,4 +835,8 @@ class CrystalParserTest : ParsingTestCase("", "cr", CrystalParserDefinition()) {
     fun testInvidiousSyntaxForms() {
         doTest(true)
     }
+
+    fun testEcosystemSyntaxForms() {
+        doTest(true)
+    }
 }

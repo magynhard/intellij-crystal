@@ -557,6 +557,10 @@ object CrystalPsiUtils {
      * - `lib LibGMP; struct MPF; end; end` → `"LibGMP::MPF"`
      */
     fun buildQualifiedName(element: PsiElement): String? {
+        val stub = (element as? StubBasedPsiElement<*>)?.stub
+        if (stub != null) {
+            buildQualifiedNameFromStub(stub)?.let { return it }
+        }
         (element as? CrystalMethodCallExpression)?.stub?.let { return it.qualifiedName }
         val parts = mutableListOf<String>()
         var current: PsiElement? = element

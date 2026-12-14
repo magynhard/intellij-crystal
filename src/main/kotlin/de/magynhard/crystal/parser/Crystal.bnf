@@ -638,6 +638,8 @@ private macro_control_token ::= IDENTIFIER | CONSTANT | INSTANCE_VAR | CLASS_VAR
     // tokens still match first, and the alternative only engages where the
     // lexer actually emitted the delimiters.
     | macro_interpolation
+    // Heredocs inside `{% raise <<-ERROR ... ERROR %}` macro control blocks (lucky).
+    | heredoc_literal | HEREDOC_START
 
 macro_definition ::= MACRO method_name [LPAREN NLS parameter_list NLS RPAREN] macro_body END {
   pin=1
@@ -798,11 +800,11 @@ statement ::= !WHEN statement_body
 // variable-plus-dot-call statement. `when` stays usable in every nested
 // position (arguments, receivers, conditions, RHS) and in block parameters;
 // when/in/else clauses match structurally and never route through here.
-private statement_body ::= if_statement
-             | unless_statement
+private statement_body ::= if_statement [trailing_logical_continuation]
+             | unless_statement [trailing_logical_continuation]
              | while_statement
              | until_statement
-             | begin_statement
+             | begin_statement [trailing_logical_continuation]
              | for_statement
              | select_statement
              | return_statement
@@ -821,6 +823,8 @@ private statement_body ::= if_statement
              | macro_control_escaped
              | macro_interpolation_escaped
              | expression_statement
+
+private trailing_logical_continuation ::= (OR_OR | AND_AND) NLS expression [postfix_modifier]
 
 expression_statement ::= expression [expression_assign_suffix [postfix_modifier] | postfix_modifier] [heredoc_bodies]
 
@@ -1430,6 +1434,7 @@ private primary_expression ::= grouped_expression
                               | until_statement
                               | case_statement
                              | begin_statement
+                             | select_statement
                              | SELF
 
 // Crystal parenthesized expressions carry postfix modifiers inside the group:
@@ -1543,7 +1548,7 @@ private nested_call_lookahead ::= binary_op_lookahead | (DOTDOT | DOTDOTDOT)
 // AS/AS_QUESTION are needed for the &. shorthand without receiver (`to_a(&.as(T))`):
 // the postfix_op .as(...) form only applies after an existing primary expression.
 implicit_object_call ::= DOT (IDENTIFIER | keyword_as_method | INSTANCE_VAR | CLASS_VAR | RESPONDS_TO | IS_A | NIL_QUESTION | AS | AS_QUESTION | macro_interpolation | operator_method_name) [&<<isTokenTightAfterPreviousToken>> QUESTION]
-                           [call_args [block] | !DOT !LBRACKET !LBRACE !<<isHeredocBodyOpener>> bare_argument_list [block] | !<<isTokenTightAfterPreviousToken>> array_literal COMMA bare_argument_list | block]
+                           [assign_op NLS expression | call_args [block] | !DOT !LBRACKET !LBRACE !<<isHeredocBodyOpener>> bare_argument_list [block] | !<<isTokenTightAfterPreviousToken>> array_literal COMMA bare_argument_list | block]
                        | DOT LBRACKET argument_list RBRACKET [&<<isTokenTightAfterPreviousToken>> QUESTION] [assign_op expression]
                        // Pseudo-method `.!` shorthand (`find(&.!)`); same !LPAREN
                        // strictness as bang_suffix.
@@ -2050,7 +2055,8 @@ private macro_only_hash_entry_list ::= NEWLINE* macro_control (NEWLINE | macro_c
 // existing macro_if_envelope inside expression, and admitting a lone
 // macro_control first would commit the opening tag and strand the branch
 // bodies (PEG never retries the expression alternative).
-hash_entry ::= hash_key (DOUBLE_ARROW | COLON) expression
+hash_entry ::= keyword_identifier compact_colon NLS expression
+             | hash_key (DOUBLE_ARROW | COLON) expression
 
 // The key is usually a plain expression. Macro-generated `{% for %}` bodies
 // fuse a literal prefix with interpolations (`bitreverse{{n}}:` in
@@ -2145,20 +2151,22 @@ private type_path_piece ::= CONSTANT macro_interpolation?
 
 type_arguments ::= LPAREN NLS type_argument (NLS COMMA NLS type_argument)* [NLS COMMA] NLS RPAREN
 
-private type_argument ::= type_reference | INTEGER_LITERAL
+private type_argument ::= (IDENTIFIER | keyword_identifier | string_label) compact_colon NLS type_reference
+                        | type_reference
+                        | INTEGER_LITERAL
 
 type_parameters ::= LPAREN NLS type_parameter_item (COMMA NLS type_parameter_item)* [COMMA] NLS RPAREN
 private type_parameter_item ::= [STAR] CONSTANT [ASSIGN type_reference]
 
 // ==================== Type Names ====================
 
-private type_name ::= CONSTANT (DOUBLE_COLON CONSTANT)*
-                    // `struct {{num.id}}` / `class {{name.id}} < View` —
+private type_name ::= [DOUBLE_COLON] CONSTANT (DOUBLE_COLON CONSTANT)*
+                    // `struct {{num.id}}` / `class {{name.id}} < View` / `class ::{{ model_klass }}` —
                     // macro-generated type names inside {% for %} bodies
                     // (primitives.cr, compiler_rt.cr, log/format.cr,
-                    // io/byte_format.cr). Precedes nothing sensitive: PEG only
+                    // io/byte_format.cr, marten). Precedes nothing sensitive: PEG only
                     // reaches the interpolation when no CONSTANT starts the name.
-                    | macro_interpolation
+                    | [DOUBLE_COLON] macro_interpolation
 
 // ==================== Typeof / Sizeof ====================
 

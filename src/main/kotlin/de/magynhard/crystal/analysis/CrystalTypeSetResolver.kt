@@ -696,6 +696,14 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         identity.qualifiedName + typeName.indexOf('(').takeIf { it >= 0 }?.let { typeName.substring(it) }.orEmpty()
 
     private fun hasUnmodeledConstructorInput(declaration: CrystalNamedElement): Boolean {
+        val stubFlags = de.magynhard.crystal.stubs.CrystalTypeBodyFlags.stubFlagsOrNull(declaration)
+        if (stubFlags != null && (stubFlags and (
+                de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_BODY_CALL or
+                    de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_MACRO_CONTROL
+                )) == 0
+        ) {
+            return false
+        }
         val body = when (declaration) {
             is CrystalClassDefinition -> declaration.classBody
             is CrystalStructDefinition -> declaration.classBody
@@ -747,6 +755,15 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             val (current, viaInclude, inheritedExposure) = exposure
             if (!visited.add(exposure)) continue
             for (declaration in hierarchy.findExactTypeDeclarations(current)) {
+                val stubFlags = de.magynhard.crystal.stubs.CrystalTypeBodyFlags.stubFlagsOrNull(declaration)
+                if (stubFlags != null && (stubFlags and (
+                        de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_INCLUDE or
+                            de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_SUPERCLASS or
+                            de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_MACRO_DEF
+                        )) == 0
+                ) {
+                    continue
+                }
                 val body = when (declaration) {
                     is CrystalClassDefinition -> declaration.classBody
                     is CrystalStructDefinition -> declaration.classBody

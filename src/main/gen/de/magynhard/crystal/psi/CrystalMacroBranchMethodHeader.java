@@ -8,6 +8,9 @@ import com.intellij.psi.PsiElement;
 public interface CrystalMacroBranchMethodHeader extends PsiElement {
 
   @NotNull
+  List<CrystalHeredocLiteral> getHeredocLiteralList();
+
+  @NotNull
   List<CrystalMacroInterpolation> getMacroInterpolationList();
 
   @Nullable

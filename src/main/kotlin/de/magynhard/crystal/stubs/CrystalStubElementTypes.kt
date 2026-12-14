@@ -61,6 +61,7 @@ class CrystalClassDefinitionElementType(debugName: String) :
         writeAncestors(stub, dataStream)
         dataStream.writeInt(stub.forgedIncludes.size)
         stub.forgedIncludes.forEach(dataStream::writeName)
+        dataStream.writeVarInt(stub.bodyFlags)
     }
 
     override fun deserialize(dataStream: StubInputStream, parentStub: StubElement<*>?): CrystalClassDefinitionStub {
@@ -70,7 +71,8 @@ class CrystalClassDefinitionElementType(debugName: String) :
         val forgedIncludes = if (dataStream.available() > 0) {
             List(dataStream.readInt()) { dataStream.readNameString().orEmpty() }
         } else emptyList()
-        return CrystalClassDefinitionStub(parentStub, this, name, enclosingNamespace, ancestors, forgedIncludes)
+        val bodyFlags = if (dataStream.available() > 0) dataStream.readVarInt() else CrystalTypeBodyFlags.ALL
+        return CrystalClassDefinitionStub(parentStub, this, name, enclosingNamespace, ancestors, forgedIncludes, bodyFlags)
     }
 
     override fun createStub(psi: CrystalClassDefinition, parentStub: StubElement<out PsiElement>?): CrystalClassDefinitionStub {
@@ -81,6 +83,7 @@ class CrystalClassDefinitionElementType(debugName: String) :
             extractEnclosingNamespace(psi),
             CrystalDeclaredAncestors.names(psi),
             CrystalPsiUtils.forgedClassIncludeNames(psi),
+            CrystalTypeBodyFlags.compute(psi),
         )
     }
 
@@ -111,16 +114,26 @@ class CrystalModuleDefinitionElementType(debugName: String) :
         dataStream.writeName(stub.name)
         dataStream.writeName(stub.enclosingNamespace)
         writeAncestors(stub, dataStream)
+        dataStream.writeVarInt(stub.bodyFlags)
     }
 
     override fun deserialize(dataStream: StubInputStream, parentStub: StubElement<*>?): CrystalModuleDefinitionStub {
         val name = dataStream.readNameString()
         val enclosingNamespace = if (dataStream.available() > 0) dataStream.readNameString() else null
-        return CrystalModuleDefinitionStub(parentStub, this, name, enclosingNamespace, readAncestors(dataStream))
+        val ancestors = readAncestors(dataStream)
+        val bodyFlags = if (dataStream.available() > 0) dataStream.readVarInt() else CrystalTypeBodyFlags.ALL
+        return CrystalModuleDefinitionStub(parentStub, this, name, enclosingNamespace, ancestors, bodyFlags)
     }
 
     override fun createStub(psi: CrystalModuleDefinition, parentStub: StubElement<out PsiElement>?): CrystalModuleDefinitionStub {
-        return CrystalModuleDefinitionStub(parentStub, this, psi.name, extractEnclosingNamespace(psi), CrystalDeclaredAncestors.names(psi))
+        return CrystalModuleDefinitionStub(
+            parentStub,
+            this,
+            psi.name,
+            extractEnclosingNamespace(psi),
+            CrystalDeclaredAncestors.names(psi),
+            CrystalTypeBodyFlags.compute(psi),
+        )
     }
 
     override fun createPsi(stub: CrystalModuleDefinitionStub): CrystalModuleDefinition {
@@ -147,16 +160,26 @@ class CrystalStructDefinitionElementType(debugName: String) :
         dataStream.writeName(stub.name)
         dataStream.writeName(stub.enclosingNamespace)
         writeAncestors(stub, dataStream)
+        dataStream.writeVarInt(stub.bodyFlags)
     }
 
     override fun deserialize(dataStream: StubInputStream, parentStub: StubElement<*>?): CrystalStructDefinitionStub {
         val name = dataStream.readNameString()
         val enclosingNamespace = if (dataStream.available() > 0) dataStream.readNameString() else null
-        return CrystalStructDefinitionStub(parentStub, this, name, enclosingNamespace, readAncestors(dataStream))
+        val ancestors = readAncestors(dataStream)
+        val bodyFlags = if (dataStream.available() > 0) dataStream.readVarInt() else CrystalTypeBodyFlags.ALL
+        return CrystalStructDefinitionStub(parentStub, this, name, enclosingNamespace, ancestors, bodyFlags)
     }
 
     override fun createStub(psi: CrystalStructDefinition, parentStub: StubElement<out PsiElement>?): CrystalStructDefinitionStub {
-        return CrystalStructDefinitionStub(parentStub, this, psi.name, extractEnclosingNamespace(psi), CrystalDeclaredAncestors.names(psi))
+        return CrystalStructDefinitionStub(
+            parentStub,
+            this,
+            psi.name,
+            extractEnclosingNamespace(psi),
+            CrystalDeclaredAncestors.names(psi),
+            CrystalTypeBodyFlags.compute(psi),
+        )
     }
 
     override fun createPsi(stub: CrystalStructDefinitionStub): CrystalStructDefinition {

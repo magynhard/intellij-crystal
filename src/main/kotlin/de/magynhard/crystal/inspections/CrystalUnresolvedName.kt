@@ -901,7 +901,20 @@ object CrystalUnresolvedName {
         declaration: CrystalNamedElement,
         sources: CrystalEffectiveSourceSet,
     ): Boolean {
-        if (CrystalPsiUtils.isInsideMacroControlRegion(declaration)) return true
+        val stubFlags = de.magynhard.crystal.stubs.CrystalTypeBodyFlags.stubFlagsOrNull(declaration)
+        if (stubFlags != null && (stubFlags and (
+                de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_MACRO_CONTROL or
+                    de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_MACRO_DEF or
+                    de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_BODY_CALL
+                )) == 0
+        ) {
+            return false
+        }
+        if ((stubFlags == null || (stubFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_MACRO_CONTROL) != 0) &&
+            CrystalPsiUtils.isInsideMacroControlRegion(declaration)
+        ) {
+            return true
+        }
         if (declaration is CrystalEnumDefinition) {
             val body = declaration.enumBody ?: return false
             return body.macroControlList.isNotEmpty() || body.macroInterpolationList.isNotEmpty()

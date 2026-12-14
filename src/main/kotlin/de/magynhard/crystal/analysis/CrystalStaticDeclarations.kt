@@ -43,6 +43,7 @@ internal object CrystalStaticDeclarations {
         Key.create<com.intellij.psi.util.CachedValue<View<CrystalMethodDefinition>>>("crystal.static.pointer.methods")
     private val RECORD_INITIALIZE_KEY =
         Key.create<com.intellij.psi.util.CachedValue<View<CrystalMethodDefinition>>>("crystal.static.record.initialize")
+    private val RECORD_ORIGIN = Key.create<RecordFieldOrigin>("crystal.static.record.origin")
     private val TYPE_PATH = Regex("(?:::)?[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*\\??")
     private val ENUM_ACRONYM_BOUNDARY = Regex("([\\p{Lu}\\p{N}]+)([\\p{Lu}][\\p{Ll}])")
     private val ENUM_WORD_BOUNDARY = Regex("([\\p{Ll}\\p{N}])([\\p{Lu}])")
@@ -228,11 +229,16 @@ internal object CrystalStaticDeclarations {
     }
 
     /** Typed plain and query accessor signatures share the ordinary method pipeline. */
-    fun accessorMethods(declaration: CrystalNamedElement): List<CrystalMethodDefinition> =
-        CachedValuesManager.getCachedValue(declaration) {
+    fun accessorMethods(declaration: CrystalNamedElement): List<CrystalMethodDefinition> {
+        val stubFlags = de.magynhard.crystal.stubs.CrystalTypeBodyFlags.stubFlagsOrNull(declaration)
+        if (stubFlags != null && (stubFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_BODY_CALL) == 0) {
+            return emptyList()
+        }
+        return CachedValuesManager.getCachedValue(declaration) {
             val source = sourceFile(declaration) ?: declaration.containingFile
             CachedValueProvider.Result.create(View(buildAccessors(declaration), source), declaration.containingFile)
         }.elements
+    }
 
     private fun buildAccessors(declaration: CrystalNamedElement): List<CrystalMethodDefinition> {
         val typeParameters = generateSequence(declaration as PsiElement?) { CrystalPsiUtils.getEnclosingType(it) }
@@ -309,7 +315,8 @@ internal object CrystalStaticDeclarations {
         }
     }
 
-    fun accessorOrigin(method: CrystalMethodDefinition): PsiElement? = method.getUserData(ACCESSOR)?.element
+    fun accessorOrigin(method: CrystalMethodDefinition): PsiElement? =
+        method.getUserData(RECORD_ORIGIN)?.resolve() ?: method.getUserData(ACCESSOR)?.element
 
     /** A query suffix alone does not imply Bool; only a written boolean default does. */
     private fun booleanDefaultType(argument: PsiElement): String? {
@@ -436,18 +443,19 @@ internal object CrystalStaticDeclarations {
                 type.node.findChildByType(CrystalTypes.TYPE_PARAMETERS)?.getChildren(null).orEmpty()
                     .filter { it.elementType == CrystalTypes.CONSTANT }.map { it.text }
             }.toSet()
-        return CrystalPsiUtils.recordFieldArguments(call).mapNotNull { argument ->
+        val callPointer = SmartPointerManager.createPointer(call)
+        return CrystalPsiUtils.recordFieldArguments(call).mapIndexedNotNull { index, argument ->
             val field = CrystalPsiUtils.recordFieldInfo(argument)
             val name = field.name ?: CrystalAccessorCoupling.accessorArgName(argument)
-                ?.takeIf { argument.text.trim() == it } ?: return@mapNotNull null
+                ?.takeIf { argument.text.trim() == it } ?: return@mapIndexedNotNull null
             val type = field.typeText?.filterNot(Char::isWhitespace)?.takeIf {
                 TYPE_PATH.matches(it) &&
                     (it.startsWith("::") || it.substringBefore("::").removeSuffix("?") !in parameters)
             }
             val annotation = type?.let { " : $it" }.orEmpty()
-            val file = parse(call, "struct $owner\ndef $name()$annotation\nend\nend") ?: return@mapNotNull null
+            val file = parse(call, "struct $owner\ndef $name()$annotation\nend\nend") ?: return@mapIndexedNotNull null
             PsiTreeUtil.findChildOfType(file, CrystalMethodDefinition::class.java)?.also {
-                it.putUserData(ACCESSOR, SmartPointerManager.createPointer(argument))
+                it.putUserData(RECORD_ORIGIN, RecordFieldOrigin(callPointer, index))
             }
         }
     }
@@ -585,5 +593,17 @@ internal object CrystalStaticDeclarations {
             OpenFileDescriptor(project, file, textOffset).navigate(requestFocus)
         }
         override fun toString(): String = "Crystal finished declaration: $label"
+    }
+
+    /**
+     * Stub-backed record field origin: avoids creating a SmartPsiElementPointer
+     * directly on a non-stub CrystalBareArgument, whose AST can be reloaded
+     * under GC pressure in large multi-thousand-file projects.
+     */
+    private class RecordFieldOrigin(
+        private val callPointer: SmartPsiElementPointer<CrystalMethodCallExpression>,
+        private val index: Int,
+    ) {
+        fun resolve(): PsiElement? = callPointer.element?.let { CrystalPsiUtils.recordFieldArguments(it).getOrNull(index) }
     }
 }

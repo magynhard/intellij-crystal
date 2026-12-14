@@ -11,6 +11,9 @@ public interface CrystalMacroIfEnvelope extends PsiElement {
   List<CrystalExpression> getExpressionList();
 
   @NotNull
+  List<CrystalHeredocLiteral> getHeredocLiteralList();
+
+  @NotNull
   List<CrystalMacroInterpolation> getMacroInterpolationList();
 
 }

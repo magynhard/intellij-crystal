@@ -1724,4 +1724,21 @@ class CrystalTypeCheckInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testPositionalTupleShorthandMatchesTupleGenericInBothDirections() {
+        myFixture.configureByText("tuple_shorthand.cr", """
+            def take_braces(pairs : Array({String, String}))
+            end
+
+            def take_tuple(pairs : Array(Tuple(String, String)))
+            end
+
+            def run(a : Array(Tuple(String, String)), b : Array({String, String}), bad : Array(Tuple(String, Int32)))
+              take_braces(a)
+              take_tuple(b)
+              take_braces(<error descr="Type mismatch: expected 'Array({String, String})', got 'Array(Tuple(String, Int32))'">bad</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

@@ -306,7 +306,7 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
         ).virtualFile
         val unionVf = myFixture.addFileToProject(
             "audit_annotators/union.cr",
-            "x : Int32 |\nString\n"
+            "begin\n  1\nrescue ex : ArgumentError |\n  IndexError\n  nil\nend\n"
         ).virtualFile
         val cleanVf = myFixture.addFileToProject(
             "audit_annotators/clean.cr",

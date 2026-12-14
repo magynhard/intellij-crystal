@@ -53,6 +53,12 @@ public class CrystalStatementImpl extends ASTWrapperPsiElement implements Crysta
 
   @Override
   @Nullable
+  public CrystalExpression getExpression() {
+    return PsiTreeUtil.getChildOfType(this, CrystalExpression.class);
+  }
+
+  @Override
+  @Nullable
   public CrystalExpressionStatement getExpressionStatement() {
     return PsiTreeUtil.getChildOfType(this, CrystalExpressionStatement.class);
   }
@@ -115,6 +121,12 @@ public class CrystalStatementImpl extends ASTWrapperPsiElement implements Crysta
   @Nullable
   public CrystalNextStatement getNextStatement() {
     return PsiTreeUtil.getChildOfType(this, CrystalNextStatement.class);
+  }
+
+  @Override
+  @Nullable
+  public CrystalPostfixModifier getPostfixModifier() {
+    return PsiTreeUtil.getChildOfType(this, CrystalPostfixModifier.class);
   }
 
   @Override

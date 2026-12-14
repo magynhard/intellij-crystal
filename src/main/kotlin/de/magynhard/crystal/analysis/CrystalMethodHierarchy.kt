@@ -350,26 +350,40 @@ internal class CrystalMethodHierarchy(
                 visit(edge, args, depth + 1)
             }
             for (declaration in declarations) {
-                val body = when (declaration) {
-                    is CrystalClassDefinition -> declaration.classBody
-                    is CrystalStructDefinition -> declaration.classBody
-                    is CrystalModuleDefinition -> declaration.classBody
-                    else -> null
+                val stubFlags = de.magynhard.crystal.stubs.CrystalTypeBodyFlags.stubFlagsOrNull(declaration)
+                if (stubFlags != null && (stubFlags and (
+                        de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_INCLUDE or
+                            de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_SUPERCLASS
+                        )) == 0
+                ) {
+                    continue
                 }
-                for (member in body?.children.orEmpty().flatMap(::semanticMembers)) {
-                    if (member is CrystalIncludeStatement) {
-                        follow(member.typeReference, member)
+                if (stubFlags == null || (stubFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_INCLUDE) != 0) {
+                    val body = when (declaration) {
+                        is CrystalClassDefinition -> declaration.classBody
+                        is CrystalStructDefinition -> declaration.classBody
+                        is CrystalModuleDefinition -> declaration.classBody
+                        else -> null
+                    }
+                    for (member in body?.children.orEmpty().flatMap(::semanticMembers)) {
+                        if (member is CrystalIncludeStatement) {
+                            follow(member.typeReference, member)
+                        }
                     }
                 }
-                val superclass = when (declaration) {
-                    is CrystalClassDefinition -> declaration.superclassClause?.typeReference
-                    is CrystalStructDefinition -> declaration.superclassClause?.typeReference
-                    else -> null
+                if (stubFlags == null || (stubFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_SUPERCLASS) != 0) {
+                    val superclass = when (declaration) {
+                        is CrystalClassDefinition -> declaration.superclassClause?.typeReference
+                        is CrystalStructDefinition -> declaration.superclassClause?.typeReference
+                        else -> null
+                    }
+                    follow(superclass, declaration)
                 }
-                follow(superclass, declaration)
             }
             if (declarations.none {
-                    (it is CrystalClassDefinition && it.superclassClause != null) ||
+                    val f = de.magynhard.crystal.stubs.CrystalTypeBodyFlags.stubFlagsOrNull(it)
+                    if (f != null) (f and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_SUPERCLASS) != 0
+                    else (it is CrystalClassDefinition && it.superclassClause != null) ||
                         (it is CrystalStructDefinition && it.superclassClause != null)
                 }) {
                 implicitPrimitiveSuperclass(type)?.let { visit(it, emptyList(), depth + 1) }
@@ -438,17 +452,32 @@ internal class CrystalMethodHierarchy(
             records.size <= 1 && records.all(CrystalStaticDeclarations::recordIsComplete)
 
         for (declaration in exactDeclarations + records) {
+            val stubFlags = de.magynhard.crystal.stubs.CrystalTypeBodyFlags.stubFlagsOrNull(declaration)
+            if (stubFlags == 0) continue
             // Macro-forged class declarations (the {% for %} body) carry an
             // indexed %w include stub: their edges are written code the
             // compiler expands deterministically, so only other
             // macro-controlled declarations stay incomplete.
-            val forgedDeclaration = when (declaration) {
-                is CrystalClassDefinition -> declaration.classBody?.children.orEmpty()
+            val forgedDeclaration = when {
+                stubFlags != null -> (stubFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_FORGED_INCLUDE) != 0
+                declaration is CrystalClassDefinition -> declaration.classBody?.children.orEmpty()
                     .any { child -> child is CrystalIncludeStatement && CrystalPsiUtils.isDeterministicForgedInclude(child) }
                 else -> false
             }
-            if (!forgedDeclaration && CrystalPsiUtils.isInsideMacroControlRegion(declaration)) { complete = false }
-            val body = when (declaration) {
+            if (!forgedDeclaration &&
+                (stubFlags == null || (stubFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_MACRO_CONTROL) != 0) &&
+                CrystalPsiUtils.isInsideMacroControlRegion(declaration)
+            ) {
+                complete = false
+            }
+            val needsBodyScan = stubFlags == null || (stubFlags and (
+                de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_INCLUDE or
+                    de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_EXTEND or
+                    de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_MACRO_CONTROL or
+                    de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_BODY_CALL or
+                    de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_INTERPOLATED_DEF
+                )) != 0
+            val body = if (!needsBodyScan) null else when (declaration) {
                 is CrystalClassDefinition -> declaration.classBody
                 is CrystalModuleDefinition -> declaration.classBody
                 is CrystalStructDefinition -> declaration.classBody
@@ -509,7 +538,9 @@ internal class CrystalMethodHierarchy(
                     hasOwnBodyMacroUncertainty = hasDefGeneratingBodyMacroCall(body, type, mode)
                 }
             }
-            val superclass = when (declaration) {
+            val superclass = if (stubFlags != null && (stubFlags and de.magynhard.crystal.stubs.CrystalTypeBodyFlags.HAS_SUPERCLASS) == 0) {
+                null
+            } else when (declaration) {
                 is CrystalClassDefinition -> declaration.superclassClause?.typeReference
                 is CrystalStructDefinition -> declaration.superclassClause?.typeReference
                 // An enum's optional `: Type` suffix is the base enum type

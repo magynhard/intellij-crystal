@@ -14,15 +14,16 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.util.PsiTreeUtil
 import de.magynhard.crystal.psi.CrystalParameterList
+import de.magynhard.crystal.psi.CrystalRescueClause
 import de.magynhard.crystal.psi.CrystalTypeArguments
 import de.magynhard.crystal.psi.CrystalTypeReference
 import de.magynhard.crystal.psi.CrystalTypes
 
 /**
- * Flags a dangling `|` at the end of a line inside a union type. Crystal rejects
- * multi-line unions without a backslash continuation ("expecting token 'CONST',
- * not 'NEWLINE'"), except inside parenthesized contexts (such as parenthesized
- * parameter lists, generic type arguments, or parenthesized union types).
+ * Flags a dangling `|` at the end of a line inside a `rescue` exception union
+ * type. Crystal allows multi-line unions in aliases, signatures, and
+ * parenthesized types, but rejects them without a backslash continuation in
+ * `rescue` headers ("expecting token 'CONST', not 'NEWLINE'").
  *
  * This annotator reports precisely on the pipe instead, mirrors the compiler
  * message, and offers an "add backslash" quick fix.
@@ -32,6 +33,8 @@ class CrystalUnionContinuationAnnotator : Annotator {
     override fun annotate(element: PsiElement, holder: AnnotationHolder) {
         if (element.node.elementType != CrystalTypes.PIPE) return
         val typeRef = element.parent as? CrystalTypeReference ?: return
+        val rescueClause = PsiTreeUtil.getParentOfType(typeRef, CrystalRescueClause::class.java) ?: return
+        if (PsiTreeUtil.isAncestor(rescueClause.statementList, typeRef, false)) return
         if (isInsideParenthesizedTypeContext(typeRef)) return
 
         var next: PsiElement? = element.nextSibling

@@ -29,6 +29,7 @@ import com.intellij.psi.TokenType;
   private String heredocId = "";
   private boolean heredocIndented = false;
   private boolean heredocRaw = false;
+  private int heredocReturnState = YYINITIAL;
 
   // Same-line delimited heredocs queue up (multi-heredoc headers like
   // f(a, <<-X, <<-Y)): delimiter text is consumed silently, and each queued
@@ -426,6 +427,7 @@ import com.intellij.psi.TokenType;
     return interpolationDepth > 0
         || percentDepth > 0
         || !heredocId.isEmpty()
+        || heredocReturnState != YYINITIAL
         || !pendingHeredocs.isEmpty()
         || !stateStack.isEmpty()
         || !depthStack.isEmpty()
@@ -447,6 +449,7 @@ import com.intellij.psi.TokenType;
     heredocId = "";
     heredocIndented = false;
     heredocRaw = false;
+    heredocReturnState = YYINITIAL;
     pendingHeredocs.clear();
     stateStack.clear();
     depthStack.clear();
@@ -596,7 +599,7 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   "\\" "{%"           { pushState(MACRO_CONTROL); return CrystalTypes.MACRO_CONTROL_ESCAPED_BEGIN; }
   "\\" "{{"           { pushState(MACRO_INTERPOLATION); return CrystalTypes.MACRO_INTERPOLATION_ESCAPED_BEGIN; }
   {NEWLINE}            { PendingHeredoc ph = pendingHeredocs.pollFirst();
-                         if (ph != null) { heredocId = ph.id; heredocRaw = ph.raw; yybegin(HEREDOC_BODY); return CrystalTypes.HEREDOC_START; } // body opener
+                         if (ph != null) { heredocId = ph.id; heredocRaw = ph.raw; heredocReturnState = YYINITIAL; yybegin(HEREDOC_BODY); return CrystalTypes.HEREDOC_START; } // body opener
                          if (macroHeaderSeen && !macroHeaderHasOpenParenthesis()) { macroHeaderSeen = false; macroHeaderStart = -1; macroBodyDepth = 0; macroBodyAtLineStart = true; yybegin(MACRO_BODY); }
                          return CrystalTypes.NEWLINE; }
   {LINE_COMMENT}       { return CrystalTypes.LINE_COMMENT; }
@@ -1072,6 +1075,7 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   // Integer division inside interpolations (`"#{number // 10_000}"`):
   // longest-match prefers this over the SLASH below.
   "//"                 { if (isEmptyRegexAllowed()) { yypushback(1); pushState(REGEX); return CrystalTypes.REGEX_BEGIN; } return CrystalTypes.DOUBLE_SLASH; }
+  "->"                 { return CrystalTypes.ARROW; }
   "=>"                 { return CrystalTypes.DOUBLE_ARROW; }
   // Ranges inside string interpolations: `#{code[2...-2]}` (ameba heredoc_indent).
   "..."                { return CrystalTypes.DOTDOTDOT; }
@@ -1090,6 +1094,66 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   // expected, got '%'". Mirrors the MACRO_INTERPOLATION rule; like there,
   // a tight `obj.%(...)` method call keeps its old shape (documented
   // boundary, consistent across both interpolation states).
+  "%w" [\(\[\{<|]      {
+                          char c = yycharat(yylength() - 1);
+                          percentOpenChar = c;
+                          percentCloseChar = closingChar(c);
+                          percentDepth = 1;
+                          percentTokenType = CrystalTypes.STRING_LITERAL;
+                          percentInterpolation = false;
+                          percentWordArray = true;
+                          percentAllowEscapes = false;
+                          pushState(PERCENT_LITERAL);
+                          return CrystalTypes.PERCENT_WORD_ARRAY_BEGIN;
+                        }
+  "%W" [\(\[\{<|]      {
+                          char c = yycharat(yylength() - 1);
+                          percentOpenChar = c;
+                          percentCloseChar = closingChar(c);
+                          percentDepth = 1;
+                          percentTokenType = CrystalTypes.STRING_LITERAL;
+                          percentInterpolation = true;
+                          percentWordArray = true;
+                          percentAllowEscapes = true;
+                          pushState(PERCENT_LITERAL);
+                          return CrystalTypes.PERCENT_WORD_ARRAY_BEGIN;
+                        }
+  "%i" [\(\[\{<|]      {
+                          char c = yycharat(yylength() - 1);
+                          percentOpenChar = c;
+                          percentCloseChar = closingChar(c);
+                          percentDepth = 1;
+                          percentTokenType = CrystalTypes.SYMBOL_LITERAL;
+                          percentInterpolation = false;
+                          percentWordArray = true;
+                          percentAllowEscapes = false;
+                          pushState(PERCENT_LITERAL);
+                          return CrystalTypes.PERCENT_SYMBOL_BEGIN;
+                        }
+  "%I" [\(\[\{<|]      {
+                          char c = yycharat(yylength() - 1);
+                          percentOpenChar = c;
+                          percentCloseChar = closingChar(c);
+                          percentDepth = 1;
+                          percentTokenType = CrystalTypes.SYMBOL_LITERAL;
+                          percentInterpolation = true;
+                          percentWordArray = true;
+                          percentAllowEscapes = true;
+                          pushState(PERCENT_LITERAL);
+                          return CrystalTypes.PERCENT_SYMBOL_BEGIN;
+                        }
+  "%Q" [\(\[\{<|]      {
+                          char c = yycharat(yylength() - 1);
+                          percentOpenChar = c;
+                          percentCloseChar = closingChar(c);
+                          percentDepth = 1;
+                          percentTokenType = CrystalTypes.STRING_LITERAL;
+                          percentInterpolation = true;
+                          percentWordArray = false;
+                          percentAllowEscapes = true;
+                          pushState(PERCENT_LITERAL);
+                          return CrystalTypes.PERCENT_LITERAL_BEGIN;
+                        }
   "%q" [\(\[\{<|]      {
                           // Raw percent string (`spec/expectations_spec.cr`
                           // interpolates `#{%q(a\tb\nc).inspect}`): no escapes,
@@ -1188,7 +1252,9 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
                            } else {
                              heredocId = "";
                              heredocRaw = false;
-                             yybegin(YYINITIAL);
+                             int ret = heredocReturnState;
+                             heredocReturnState = YYINITIAL;
+                             yybegin(ret);
                            }
                            return CrystalTypes.HEREDOC_END;
                          }
@@ -1205,7 +1271,9 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
                            } else {
                              heredocId = "";
                              heredocRaw = false;
-                             yybegin(YYINITIAL);
+                             int ret = heredocReturnState;
+                             heredocReturnState = YYINITIAL;
+                             yybegin(ret);
                            }
                            return CrystalTypes.HEREDOC_END;
                          }
@@ -1352,7 +1420,67 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
     // Percent literals inside macro interpolations: `{{ ch.join(%( or )) }}`
     // (hexfloat.cr check_ch macro). Without this, `%(` splits into PERCENT
     // plus LPAREN and the interpolation fails to close.
-    "%q" [\(\[\{<|]      {
+    "%w" [\(\[\{<|]      {
+                          char c = yycharat(yylength() - 1);
+                          percentOpenChar = c;
+                          percentCloseChar = closingChar(c);
+                          percentDepth = 1;
+                          percentTokenType = CrystalTypes.STRING_LITERAL;
+                          percentInterpolation = false;
+                          percentWordArray = true;
+                          percentAllowEscapes = false;
+                          pushState(PERCENT_LITERAL);
+                          return CrystalTypes.PERCENT_WORD_ARRAY_BEGIN;
+                        }
+  "%W" [\(\[\{<|]      {
+                          char c = yycharat(yylength() - 1);
+                          percentOpenChar = c;
+                          percentCloseChar = closingChar(c);
+                          percentDepth = 1;
+                          percentTokenType = CrystalTypes.STRING_LITERAL;
+                          percentInterpolation = true;
+                          percentWordArray = true;
+                          percentAllowEscapes = true;
+                          pushState(PERCENT_LITERAL);
+                          return CrystalTypes.PERCENT_WORD_ARRAY_BEGIN;
+                        }
+  "%i" [\(\[\{<|]      {
+                          char c = yycharat(yylength() - 1);
+                          percentOpenChar = c;
+                          percentCloseChar = closingChar(c);
+                          percentDepth = 1;
+                          percentTokenType = CrystalTypes.SYMBOL_LITERAL;
+                          percentInterpolation = false;
+                          percentWordArray = true;
+                          percentAllowEscapes = false;
+                          pushState(PERCENT_LITERAL);
+                          return CrystalTypes.PERCENT_SYMBOL_BEGIN;
+                        }
+  "%I" [\(\[\{<|]      {
+                          char c = yycharat(yylength() - 1);
+                          percentOpenChar = c;
+                          percentCloseChar = closingChar(c);
+                          percentDepth = 1;
+                          percentTokenType = CrystalTypes.SYMBOL_LITERAL;
+                          percentInterpolation = true;
+                          percentWordArray = true;
+                          percentAllowEscapes = true;
+                          pushState(PERCENT_LITERAL);
+                          return CrystalTypes.PERCENT_SYMBOL_BEGIN;
+                        }
+  "%Q" [\(\[\{<|]      {
+                          char c = yycharat(yylength() - 1);
+                          percentOpenChar = c;
+                          percentCloseChar = closingChar(c);
+                          percentDepth = 1;
+                          percentTokenType = CrystalTypes.STRING_LITERAL;
+                          percentInterpolation = true;
+                          percentWordArray = false;
+                          percentAllowEscapes = true;
+                          pushState(PERCENT_LITERAL);
+                          return CrystalTypes.PERCENT_LITERAL_BEGIN;
+                        }
+  "%q" [\(\[\{<|]      {
                            // Raw percent string, mirroring `<INTERPOLATION>` and
                            // YYINITIAL (`%q` takes no escapes and no interpolation).
                            char c = yycharat(yylength() - 1);
@@ -1384,7 +1512,19 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
 <MACRO_CONTROL> {
   "%}"                 { updateMacroControlDepth(); popState(); return CrystalTypes.MACRO_CONTROL_END; }
   {WHITE_SPACE}        { return TokenType.WHITE_SPACE; }
-  {NEWLINE}            { return CrystalTypes.NEWLINE; }
+  {NEWLINE}            { PendingHeredoc ph = pendingHeredocs.pollFirst();
+                         if (ph != null) { heredocId = ph.id; heredocRaw = ph.raw; heredocReturnState = MACRO_CONTROL; yybegin(HEREDOC_BODY); return CrystalTypes.HEREDOC_START; }
+                         return CrystalTypes.NEWLINE; }
+  "<<-'" [A-Za-z_][A-Za-z0-9_]* "'"  {
+                         String text = yytext().toString();
+                         pendingHeredocs.addLast(new PendingHeredoc(text.substring(4, text.length() - 1), true));
+                         return CrystalTypes.HEREDOC_START;
+                       }
+  "<<-" [A-Za-z_][A-Za-z0-9_]*       {
+                         String text = yytext().toString();
+                         pendingHeredocs.addLast(new PendingHeredoc(text.substring(3), false));
+                         return CrystalTypes.HEREDOC_START;
+                       }
   {SYMBOL}             { return symbolLiteral(); }
   ":\"" / [^]          { pushState(STRING); return CrystalTypes.SYMBOL_COLON; }
   "verbatim"           { return CrystalTypes.VERBATIM; }
