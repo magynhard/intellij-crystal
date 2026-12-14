@@ -1674,4 +1674,54 @@ class CrystalTypeCheckInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testLibFunAcceptsNilForCallbackProcParameter() {
+        myFixture.configureByText("lib_xml.cr", """
+            lib LibXML
+              alias GenericErrorFunc = (Void*, UInt8*) -> Void
+              fun xmlSetGenericErrorFunc(ctx : Void*, handler : GenericErrorFunc) : Void
+            end
+
+            def clear_handler
+              LibXML.xmlSetGenericErrorFunc(nil, nil)
+              LibXML.xmlSetGenericErrorFunc(nil, <error descr="Type mismatch: expected 'GenericErrorFunc', got 'Int32'">123</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testZeroArgDotCallFiltersRequiredArgOverloadsOnNullableUnion() {
+        myFixture.configureByText("param_parser.cr", """
+            class IO
+            end
+
+            class String
+              def to_s : String
+                self
+              end
+
+              def to_s(io : IO) : Nil
+              end
+            end
+
+            struct Nil
+              def to_s : String
+                ""
+              end
+
+              def to_s(io : IO) : Nil
+              end
+            end
+
+            def parse(raw : String)
+            end
+
+            def parse_part(part : String?)
+              parse(part.to_s)
+              parse part.to_s
+              parse(<error descr="Type mismatch: expected 'String', got 'String | Nil'">part</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

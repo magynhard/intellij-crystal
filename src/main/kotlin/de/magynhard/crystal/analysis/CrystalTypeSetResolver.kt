@@ -316,20 +316,31 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         callContext: PsiElement,
     ): List<CrystalMethodDefinition> {
         val access = callContext as? CrystalDotCallAccess ?: return methods
-        val expression = PsiTreeUtil.getParentOfType(access, CrystalExpression::class.java) ?: return methods
-        if (PsiTreeUtil.findChildOfType(expression, CrystalBlock::class.java) != null) return methods
+        val container = PsiTreeUtil.getParentOfType(access, CrystalExpression::class.java, CrystalBareArgument::class.java)
+            ?: return methods
+        if (PsiTreeUtil.findChildOfType(container, CrystalBlock::class.java) != null) return methods
         val holder = access.callArgs ?: access.bareArgumentList
         if (CrystalPsiCallArguments.argumentElements(holder).any {
                 it.node.findChildByType(CrystalTypes.AMPERSAND) != null
             }) return methods
-        return methods.filterNot { method ->
+        val hasNoArguments = access.callArgs == null && access.bareArgumentList == null
+        val filtered = methods.filterNot { method ->
             method.parameterList?.parameterList.orEmpty().any { parameter ->
-                val type = parameter.typeReference?.text.orEmpty()
-                parameter.node.findChildByType(CrystalTypes.AMPERSAND) != null &&
+                val isBlock = parameter.node.findChildByType(CrystalTypes.AMPERSAND) != null
+                if (isBlock) {
+                    val type = parameter.typeReference?.text.orEmpty()
                     parameter.expression == null && type.contains("->") &&
-                    !type.trim().endsWith('?') && !Regex("\\bNil\\b").containsMatchIn(type)
+                        !type.trim().endsWith('?') && !Regex("\\bNil\\b").containsMatchIn(type)
+                } else if (hasNoArguments) {
+                    val isSplat = parameter.node.findChildByType(CrystalTypes.STAR) != null ||
+                        parameter.node.findChildByType(CrystalTypes.DOUBLE_STAR) != null
+                    parameter.expression == null && !isSplat && parameter.text.trim() != "*"
+                } else {
+                    false
+                }
             }
         }
+        return filtered.ifEmpty { methods }
     }
 
     fun resolveType(typeName: String, element: PsiElement): CrystalTypeIdentity? =
@@ -792,6 +803,12 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
                 val falseExpression = valueChildren[ternary.second + 1]
                 return mergeKnown(listOf(resolve(trueExpression), resolve(falseExpression)))
             }
+            if (valueChildren.size > 1 &&
+                valueChildren.first().node.elementType !in setOf(CrystalTypes.STAR, CrystalTypes.DOUBLE_STAR, CrystalTypes.AMPERSAND) &&
+                valueChildren.none { it.node.elementType == CrystalTypes.ASSIGN || it.node.elementType == CrystalTypes.COLON }
+            ) {
+                return resolveExpressionChildren(valueChildren, element)
+            }
             return firstExpressionChild(element)?.let(::resolve) ?: CrystalTypeResolution.Unknown
         }
         if (element is CrystalStatement) return resolveStatement(element)
@@ -1244,7 +1261,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
 
     private fun resolveExpressionChildren(
         children: List<PsiElement>,
-        expression: CrystalExpression
+        callContext: PsiElement
     ): CrystalTypeResolution {
         // A tight `?` directly after `]` is the nil-safe index postfix
         // (`lines[i]?`), not a ternary question; it belongs to the index-read
@@ -1276,7 +1293,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         val segments = segmentFlatBinary(children) ?: return CrystalTypeResolution.Unknown
         if (segments.size == 1) {
             val operand = segments.single()
-            if (operand.any { it is CrystalDotCallAccess }) return resolvePostfix(operand, expression)
+            if (operand.any { it is CrystalDotCallAccess }) return resolvePostfix(operand, callContext)
             bracketCallResolution(operand)?.let { return it }
             indexedReadResolution(operand)?.let { return it }
             return operand.firstOrNull()?.let(::resolve) ?: knownType("Nil")
@@ -1902,7 +1919,9 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
     ): VariableState? {
         val conditional = (container as? CrystalStatement)?.let { statement ->
             statement.node.getChildren(null).map { it.psi }.firstOrNull {
-                it is CrystalIfStatement || it is CrystalUnlessStatement || it is CrystalCaseStatement
+                it is CrystalIfStatement || it is CrystalUnlessStatement ||
+                    it is CrystalCaseStatement || it is CrystalWhileStatement ||
+                    it is CrystalUntilStatement
             }
         } ?: container
         // An elsif clause body is a branch of the parent if chain: descending
@@ -1918,6 +1937,12 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             is CrystalIfStatement -> ifBranchIncoming(conditional, next, name, incoming)
             is CrystalUnlessStatement -> unlessBranchIncoming(conditional, next, name, incoming)
             is CrystalCaseStatement -> caseBranchIncoming(conditional, next, name, incoming)
+            is CrystalWhileStatement -> if (next === conditional.statementList) {
+                conditional.condition?.let { narrowedBranchState(it, name, incoming, true)?.takeIfChanged(incoming) }
+            } else null
+            is CrystalUntilStatement -> if (next === conditional.statementList) {
+                conditional.condition?.let { narrowedBranchState(it, name, incoming, false)?.takeIfChanged(incoming) }
+            } else null
             else -> ternaryBranchIncoming(container, next, name, incoming)
                 ?: postfixBranchIncoming(container, next, name, incoming)
                 ?: logicalOperandIncoming(container, next, name, incoming)

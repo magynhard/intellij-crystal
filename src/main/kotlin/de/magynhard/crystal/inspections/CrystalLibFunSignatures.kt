@@ -142,8 +142,9 @@ internal fun isLibFunImplicitConversion(
     context: PsiElement,
     funs: List<CrystalFunDefinition> = emptyList(),
 ): Boolean {
-    val pointee = pointerPointee(paramType) ?: return false
-    if (argType == "Nil") return true
+    val pointee = pointerPointee(paramType)
+    if (argType == "Nil" && (pointee != null || "->" in paramType)) return true
+    if (pointee == null) return false
     val argPointee = pointerPointee(argType)
     if (argType != "String" && argPointee != "UInt8") return false
     if (pointee == "UInt8") return true

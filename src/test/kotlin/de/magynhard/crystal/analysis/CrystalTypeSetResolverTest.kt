@@ -1437,6 +1437,35 @@ class CrystalTypeSetResolverTest : BasePlatformTestCase() {
         )
     }
 
+    fun testWhileConditionNarrowsAssignedVariableInBody() {
+        assertTypes(
+            """
+                def next_item : String?
+                  nil
+                end
+                def drain
+                  while (pending = next_item) && pending.size > 0
+                    <caret>pending
+                  end
+                end
+            """.trimIndent(),
+            "String",
+        )
+    }
+
+    fun testUntilConditionNarrowsNilCheckInBody() {
+        assertTypes(
+            """
+                def consume(item : String?)
+                  until item.nil?
+                    <caret>item
+                  end
+                end
+            """.trimIndent(),
+            "String",
+        )
+    }
+
     private fun assertUnknown(source: String) {
         assertEquals(CrystalTypeResolution.Unknown, resolve(source))
     }

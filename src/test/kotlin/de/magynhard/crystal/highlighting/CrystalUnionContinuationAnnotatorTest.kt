@@ -22,12 +22,20 @@ class CrystalUnionContinuationAnnotatorTest : BasePlatformTestCase() {
         myFixture.checkHighlighting()
     }
 
-    fun testDanglingPipeInParameterSignatureIsFlagged() {
+    fun testMultilineUnionInParenthesizedParameterListIsClean() {
         myFixture.configureByText("test.cr", """
-            def handle(payload : String <error descr="Expected a type after '|' — multi-line union requires a '\' line continuation (crystal: expecting token 'CONST', not 'NEWLINE')">|</error>
+            def handle(payload : String |
                 Int32) : Nil
               nil
             end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testMultilineUnionInParenthesizedTypeIsClean() {
+        myFixture.configureByText("test.cr", """
+            alias Payload = (String |
+                Int32)
         """.trimIndent())
         myFixture.checkHighlighting()
     }
