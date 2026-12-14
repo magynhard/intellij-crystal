@@ -10,7 +10,10 @@ public interface CrystalAsmOperand extends PsiElement {
   @NotNull
   CrystalExpression getExpression();
 
-  @NotNull
+  @Nullable
+  CrystalMacroInterpolation getMacroInterpolation();
+
+  @Nullable
   CrystalStringExpression getStringExpression();
 
 }

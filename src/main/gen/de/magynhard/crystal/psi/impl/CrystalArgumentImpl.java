@@ -45,9 +45,15 @@ public class CrystalArgumentImpl extends CrystalAccessorArgumentMixin implements
   }
 
   @Override
+  @Nullable
+  public CrystalMacroInterpolation getMacroInterpolation() {
+    return PsiTreeUtil.getChildOfType(this, CrystalMacroInterpolation.class);
+  }
+
+  @Override
   @NotNull
-  public List<CrystalMacroInterpolation> getMacroInterpolationList() {
-    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalMacroInterpolation.class);
+  public List<CrystalTypeArguments> getTypeArgumentsList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalTypeArguments.class);
   }
 
   @Override

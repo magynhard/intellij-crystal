@@ -10,6 +10,9 @@ public interface CrystalElsifClause extends PsiElement {
   @NotNull
   CrystalCondition getCondition();
 
+  @Nullable
+  CrystalHeredocBodies getHeredocBodies();
+
   @NotNull
   CrystalStatementList getStatementList();
 

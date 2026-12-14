@@ -13,6 +13,12 @@ public interface CrystalGroupedExpression extends PsiElement {
   @Nullable
   CrystalHeredocBodies getHeredocBodies();
 
+  @NotNull
+  List<CrystalNestedAssignment> getNestedAssignmentList();
+
+  @NotNull
+  List<CrystalNestedIndexedAssignment> getNestedIndexedAssignmentList();
+
   @Nullable
   CrystalPostfixModifier getPostfixModifier();
 

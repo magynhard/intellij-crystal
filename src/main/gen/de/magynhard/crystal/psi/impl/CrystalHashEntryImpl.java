@@ -45,4 +45,10 @@ public class CrystalHashEntryImpl extends ASTWrapperPsiElement implements Crysta
     return PsiTreeUtil.getChildOfType(this, CrystalNestedIndexedAssignment.class);
   }
 
+  @Override
+  @Nullable
+  public CrystalPropertyDeclaration getPropertyDeclaration() {
+    return PsiTreeUtil.getChildOfType(this, CrystalPropertyDeclaration.class);
+  }
+
 }

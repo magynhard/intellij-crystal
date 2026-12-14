@@ -17,6 +17,9 @@ public interface CrystalIfStatement extends PsiElement {
   List<CrystalElsifClause> getElsifClauseList();
 
   @Nullable
+  CrystalHeredocBodies getHeredocBodies();
+
+  @Nullable
   CrystalStatementList getStatementList();
 
 }

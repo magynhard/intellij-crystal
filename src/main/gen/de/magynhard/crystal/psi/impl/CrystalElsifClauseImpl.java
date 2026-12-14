@@ -34,6 +34,12 @@ public class CrystalElsifClauseImpl extends ASTWrapperPsiElement implements Crys
   }
 
   @Override
+  @Nullable
+  public CrystalHeredocBodies getHeredocBodies() {
+    return PsiTreeUtil.getChildOfType(this, CrystalHeredocBodies.class);
+  }
+
+  @Override
   @NotNull
   public CrystalStatementList getStatementList() {
     return notNullChild(PsiTreeUtil.getChildOfType(this, CrystalStatementList.class));

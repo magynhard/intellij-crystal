@@ -16,8 +16,8 @@ public interface CrystalProcLiteral extends PsiElement {
   @NotNull
   List<CrystalMacroControl> getMacroControlList();
 
-  @Nullable
-  CrystalMacroInterpolation getMacroInterpolation();
+  @NotNull
+  List<CrystalMacroInterpolation> getMacroInterpolationList();
 
   @Nullable
   CrystalParameterList getParameterList();

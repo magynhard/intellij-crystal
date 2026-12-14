@@ -19,4 +19,10 @@ public interface CrystalPostfixConditionAssignment extends CrystalAssignment {
   @Nullable
   CrystalMacroFreshVariable getMacroFreshVariable();
 
+  @Nullable
+  CrystalNestedAssignment getNestedAssignment();
+
+  @Nullable
+  CrystalNestedIndexedAssignment getNestedIndexedAssignment();
+
 }

@@ -16,4 +16,7 @@ public interface CrystalHashEntry extends PsiElement {
   @Nullable
   CrystalNestedIndexedAssignment getNestedIndexedAssignment();
 
+  @Nullable
+  CrystalPropertyDeclaration getPropertyDeclaration();
+
 }

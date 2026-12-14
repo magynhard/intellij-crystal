@@ -40,6 +40,18 @@ public class CrystalGroupedExpressionImpl extends ASTWrapperPsiElement implement
   }
 
   @Override
+  @NotNull
+  public List<CrystalNestedAssignment> getNestedAssignmentList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalNestedAssignment.class);
+  }
+
+  @Override
+  @NotNull
+  public List<CrystalNestedIndexedAssignment> getNestedIndexedAssignmentList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalNestedIndexedAssignment.class);
+  }
+
+  @Override
   @Nullable
   public CrystalPostfixModifier getPostfixModifier() {
     return PsiTreeUtil.getChildOfType(this, CrystalPostfixModifier.class);

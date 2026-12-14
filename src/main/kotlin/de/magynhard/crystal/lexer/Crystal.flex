@@ -584,8 +584,10 @@ import com.intellij.psi.TokenType;
           while (i >= 0 && (Character.isLetterOrDigit(zzBuffer.charAt(i)) || zzBuffer.charAt(i) == '_'
                             || zzBuffer.charAt(i) == '?' || zzBuffer.charAt(i) == '!')) i--;
           String word = zzBuffer.subSequence(i + 1, end).toString();
-          return word.equals("if") || word.equals("unless") || word.equals("while")
-              || word.equals("until") || word.equals("return");
+          return word.equals("if") || word.equals("elsif") || word.equals("unless")
+              || word.equals("while") || word.equals("until") || word.equals("when")
+              || word.equals("in") || word.equals("return") || word.equals("break")
+              || word.equals("next") || word.equals("yield");
         }
         return false;
     }
@@ -1349,7 +1351,8 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   \"                   { macroBodyAtLineStart = false; pushState(MACRO_BODY_STRING); return CrystalTypes.MACRO_BODY_CONTENT; }
   "#" [^\r\n{]*        { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
   "%" {IDENTIFIER}     { macroBodyAtLineStart = false; return CrystalTypes.MACRO_FRESH_VAR; }
-  [^ \t\r\n\{\}#\"]+   { String t = yytext().toString();
+  "("                  { macroBodyAtLineStart = true; return CrystalTypes.MACRO_BODY_CONTENT; }
+  [^ \t\r\n\{\}#\"(]+  { String t = yytext().toString();
                          char last = t.charAt(t.length() - 1);
                          macroBodyAtLineStart = (last == '=' || last == '(' || last == ',' || last == ';');
                          return CrystalTypes.MACRO_BODY_CONTENT; }

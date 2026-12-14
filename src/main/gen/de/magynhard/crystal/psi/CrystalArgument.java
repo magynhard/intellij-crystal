@@ -16,8 +16,11 @@ public interface CrystalArgument extends PsiElement {
   @Nullable
   CrystalIfStatement getIfStatement();
 
+  @Nullable
+  CrystalMacroInterpolation getMacroInterpolation();
+
   @NotNull
-  List<CrystalMacroInterpolation> getMacroInterpolationList();
+  List<CrystalTypeArguments> getTypeArgumentsList();
 
   @Nullable
   CrystalTypePath getTypePath();

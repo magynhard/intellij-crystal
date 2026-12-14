@@ -136,6 +136,12 @@ public class CrystalExpressionImpl extends ASTWrapperPsiElement implements Cryst
   }
 
   @Override
+  @Nullable
+  public CrystalHeredocBodies getHeredocBodies() {
+    return PsiTreeUtil.getChildOfType(this, CrystalHeredocBodies.class);
+  }
+
+  @Override
   @NotNull
   public List<CrystalIfStatement> getIfStatementList() {
     return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalIfStatement.class);

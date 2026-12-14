@@ -50,4 +50,16 @@ public class CrystalPostfixConditionAssignmentImpl extends CrystalConditionAssig
     return PsiTreeUtil.getChildOfType(this, CrystalMacroFreshVariable.class);
   }
 
+  @Override
+  @Nullable
+  public CrystalNestedAssignment getNestedAssignment() {
+    return PsiTreeUtil.getChildOfType(this, CrystalNestedAssignment.class);
+  }
+
+  @Override
+  @Nullable
+  public CrystalNestedIndexedAssignment getNestedIndexedAssignment() {
+    return PsiTreeUtil.getChildOfType(this, CrystalNestedIndexedAssignment.class);
+  }
+
 }

@@ -61,6 +61,9 @@ public interface CrystalExpression extends PsiElement {
   @NotNull
   List<CrystalHashLiteral> getHashLiteralList();
 
+  @Nullable
+  CrystalHeredocBodies getHeredocBodies();
+
   @NotNull
   List<CrystalIfStatement> getIfStatementList();
 

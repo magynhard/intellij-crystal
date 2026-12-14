@@ -34,9 +34,15 @@ public class CrystalAsmOperandImpl extends ASTWrapperPsiElement implements Cryst
   }
 
   @Override
-  @NotNull
+  @Nullable
+  public CrystalMacroInterpolation getMacroInterpolation() {
+    return PsiTreeUtil.getChildOfType(this, CrystalMacroInterpolation.class);
+  }
+
+  @Override
+  @Nullable
   public CrystalStringExpression getStringExpression() {
-    return notNullChild(PsiTreeUtil.getChildOfType(this, CrystalStringExpression.class));
+    return PsiTreeUtil.getChildOfType(this, CrystalStringExpression.class);
   }
 
 }

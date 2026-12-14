@@ -855,4 +855,12 @@ class CrystalParserTest : ParsingTestCase("", "cr", CrystalParserDefinition()) {
     fun testBatchCSyntaxForms() {
         doTest(true)
     }
+
+    fun testClearSyntaxForms() {
+        doTest(true)
+    }
+
+    fun testBatchDSyntaxForms() {
+        doTest(true)
+    }
 }

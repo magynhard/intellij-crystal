@@ -14,6 +14,9 @@ public interface CrystalUnlessStatement extends PsiElement {
   CrystalElseClause getElseClause();
 
   @Nullable
+  CrystalHeredocBodies getHeredocBodies();
+
+  @Nullable
   CrystalStatementList getStatementList();
 
 }
