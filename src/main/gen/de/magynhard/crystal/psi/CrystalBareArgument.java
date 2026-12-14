@@ -88,8 +88,8 @@ public interface CrystalBareArgument extends PsiElement {
   @NotNull
   List<CrystalMacroIfEnvelope> getMacroIfEnvelopeList();
 
-  @NotNull
-  List<CrystalMacroInterpolation> getMacroInterpolationList();
+  @Nullable
+  CrystalMacroInterpolation getMacroInterpolation();
 
   @NotNull
   List<CrystalMacroInterpolationEscaped> getMacroInterpolationEscapedList();

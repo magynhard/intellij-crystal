@@ -25,6 +25,9 @@ public interface CrystalCaseStatement extends PsiElement {
   @NotNull
   List<CrystalMacroControl> getMacroControlList();
 
+  @NotNull
+  List<CrystalMacroInterpolation> getMacroInterpolationList();
+
   @Nullable
   CrystalMultiAssignment getMultiAssignment();
 

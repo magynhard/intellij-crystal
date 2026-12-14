@@ -64,6 +64,12 @@ public class CrystalCaseStatementImpl extends ASTWrapperPsiElement implements Cr
   }
 
   @Override
+  @NotNull
+  public List<CrystalMacroInterpolation> getMacroInterpolationList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalMacroInterpolation.class);
+  }
+
+  @Override
   @Nullable
   public CrystalMultiAssignment getMultiAssignment() {
     return PsiTreeUtil.getChildOfType(this, CrystalMultiAssignment.class);

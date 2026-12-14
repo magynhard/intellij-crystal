@@ -550,6 +550,8 @@ private macro_content_expression ::= macro_if_envelope | macro_open_control | ma
 // after `{% end %}` stay outside the envelope, so an envelope followed by an
 // outer argument separator is unaffected.
 macro_if_envelope ::= macro_if_open NLS macro_if_branch (NLS macro_branch_tag NLS macro_if_branch)+ NLS macro_end_tag
+                    | macro_begin_open NLS expression NLS macro_end_tag
+private macro_begin_open ::= MACRO_CONTROL_BEGIN BEGIN MACRO_CONTROL_END
 private macro_if_branch ::= expression (COMMA NLS expression)*
 private macro_if_open ::= MACRO_CONTROL_BEGIN (IF | UNLESS) macro_control_token* MACRO_CONTROL_END
 private macro_branch_tag ::= MACRO_CONTROL_BEGIN (ELSE | ELSIF) macro_control_token* MACRO_CONTROL_END
@@ -713,6 +715,7 @@ parameter ::= param_prefix* (IDENTIFIER | keyword_identifier | string_parameter_
             // `arg{{i}} : {{T[i + U.size]}}` in proc.cr. Require a literal
             // identifier prefix so bare `{{ x }}` remains an invalid parameter.
             | param_prefix* macro_spliced_parameter_name [COLON type_reference] [ASSIGN expression]
+            | param_prefix* macro_interpolation COLON type_reference [ASSIGN expression]
             | param_prefix* keyword_parameter_name [COLON type_reference] [ASSIGN expression]
             | param_prefix* AMPERSAND IDENTIFIER COLON type_union COMMA type_union (COMMA type_union)* ARROW [type_reference]
             // A double-splat parameter may carry a double-splat restriction
@@ -804,7 +807,7 @@ private statement_body ::= if_statement [trailing_logical_continuation]
              | unless_statement [trailing_logical_continuation]
              | while_statement
              | until_statement
-             | begin_statement [trailing_logical_continuation]
+             | begin_statement [trailing_logical_continuation | postfix_modifier]
              | for_statement
              | select_statement
              | return_statement
@@ -864,7 +867,7 @@ private condition_assignment ::= variable assign_op NLS expression
 
 for_statement ::= FOR IDENTIFIER IN expression then_clause statement_list END {pin=1}
 
-case_statement ::= CASE [case_subject] case_clause_trivia ((when_clause | in_clause) case_clause_trivia)+ [else_clause] END {pin=1}
+case_statement ::= CASE [case_subject] case_clause_trivia ((when_clause | in_clause | macro_interpolation) case_clause_trivia)+ [else_clause] END {pin=1}
 
 // Macro control around case clauses (`case v; {% for ... %}; when {{...}};
 // ...; {% end %}; end` in enum.cr, tuple.cr, token.cr, the interpreter
@@ -1025,7 +1028,7 @@ assignment ::= variable assign_op NLS (assignment | nested_indexed_assignment | 
 // to plain expressions (no pin, as before).
 // NOTE: no pin here — `match[group]?` must be able to fall through to a plain
 // expression when no assignment operator follows the brackets.
-indexed_assignment ::= indexed_assignment_target (LBRACKET indexed_assignment_index RBRACKET)+ assign_op NLS (indexed_assignment | nested_assignment | expression) [postfix_modifier]
+indexed_assignment ::= indexed_assignment_target (LBRACKET indexed_assignment_index RBRACKET)+ assign_op NLS (indexed_assignment | nested_assignment | expression) [postfix_modifier] [heredoc_bodies]
 
 private indexed_assignment_target ::= assignment_target dot_call_access*
 
@@ -1445,7 +1448,7 @@ private primary_expression ::= grouped_expression
 // i64_to_u8(node: node)) : nop` in primitives.cr), matching the compiler's
 // parse_parenthesized_expression (parser.cr:1864); each element keeps the
 // assignment-capable shape. Newline-separated groups stay a follow-up.
-grouped_expression ::= LPAREN NLS expression [assign_op NLS expression] (SEMICOLON NLS expression [assign_op NLS expression])* [postfix_modifier] NLS RPAREN
+grouped_expression ::= LPAREN NLS expression [assign_op NLS expression] (SEMICOLON NLS expression [assign_op NLS expression])* [postfix_modifier] [heredoc_bodies] NLS RPAREN
 
 // Global-scope method calls: ::raise "msg", ::puts x, ::Foo::Bar.baz. The [DOUBLE_COLON]
 // prefix calls the method in the top-level namespace, ignoring any current scope.
@@ -1565,8 +1568,10 @@ implicit_object_call ::= DOT (IDENTIFIER | keyword_as_method | INSTANCE_VAR | CL
 // opener token is the newline after the header line, so the sequence
 // [ARGUMENT_LIST][bodies][RPAREN] tiles contiguously. Bare (paren-less) calls
 // attach bodies at statement level instead.
-call_args ::= LPAREN NLS argument_list heredoc_bodies? NLS RPAREN
+call_args ::= LPAREN NLS argument_list heredoc_bodies_with_postfix? NLS RPAREN
             | LPAREN RPAREN
+
+heredoc_bodies_with_postfix ::= heredoc_bodies (NLS dot_call_access)* {elementType=heredoc_bodies}
 
 argument_list ::= call_argument (macro_argument_trivia COMMA [macro_argument_trivia interleaved_heredoc_bodies] call_argument)* [macro_argument_trivia COMMA] macro_argument_trivia
                 | macro_only_argument_list
@@ -1713,7 +1718,7 @@ private absolute_namespace_bare_expression ::= &DOUBLE_COLON expression
 // and the record macro generates the accessor from the variable. Compact-colon
 // shorthands (`@x: 1`) stay invalid, matching the compiler, so only the
 // type-shaped form widens.
-private named_type_bare_argument ::= (IDENTIFIER | keyword_identifier | instance_var_access | class_var_access) spaced_colon type_reference [named_type_default] {pin=2}
+private named_type_bare_argument ::= (IDENTIFIER | keyword_identifier | instance_var_access | class_var_access | macro_interpolation) spaced_colon type_reference [named_type_default] {pin=2}
 
 // Wrapped so the optional default stays inside a private rule: GrammarKit's
 // @NotNull inference flips unrelated element accessors (CrystalTupleLiteral,
@@ -1848,7 +1853,7 @@ bare_method_call_expression ::= bare_call_callee !<<isTokenTightAfterPreviousTok
 block ::= DO [PIPE NLS parameter_list NLS PIPE] [block_statement_list] rescue_clause* [else_clause] [ensure_clause] END
         | LBRACE [PIPE NLS parameter_list NLS PIPE] [block_statement_list] RBRACE
 
-block_statement_list ::= (method_definition | statement_or_separator)* {elementType=statement_list}
+block_statement_list ::= (heredoc_bodies | class_definition | module_definition | struct_definition | enum_definition | method_definition | statement_or_separator)* {elementType=statement_list}
 
 // Brace-only block for positions where `do ... end` binds outward (see the
 // bare dot-call alternative): identical shape to the LBRACE branch, aliased to
@@ -1897,7 +1902,7 @@ private literal ::= macro_spliced_literal
                   | SUPER
                   | PREVIOUS_DEF
                   | heredoc_marker
-                  | percent_literal
+                  | percent_literal+
 
 // Macro-spliced numeric literal: `Slice.literal(1_{{ suffix.id }}, ...)`
 // (primitives/slice_spec.cr). The number is macro-body text concatenated with
@@ -1981,7 +1986,7 @@ private percent_symbol_content ::= SYMBOL_LITERAL | interpolation_expression | N
 // inject into quoted symbol strings; the macro form has no string content
 // and is excluded by the mixin's host gate, not by the grammar.
 symbol_string_expression ::= SYMBOL_COLON (STRING_LITERAL | STRING_ESCAPE | interpolation_expression)+
-                            | COLON &<<isTokenTightAfterPreviousToken>> macro_interpolation {
+                            | COLON &<<isTokenTightAfterPreviousToken>> macro_interpolation macro_fragment_suffix* {
   mixin="de.magynhard.crystal.psi.impl.CrystalSymbolStringExpressionMixin"
   implements="com.intellij.psi.PsiLanguageInjectionHost"
 }
@@ -2069,7 +2074,8 @@ hash_entry ::= keyword_identifier compact_colon NLS expression
 // identifiers stay inside its first expression for the existing
 // call/highlight guards; the bare prefix leaf itself carries no reference.
 private hash_key ::= spliced_hash_key | expression
-spliced_hash_key ::= (IDENTIFIER | CONSTANT) macro_interpolation (IDENTIFIER | CONSTANT | macro_interpolation)* {elementType=expression}
+spliced_hash_key ::= (IDENTIFIER | CONSTANT) macro_interpolation (IDENTIFIER | CONSTANT | macro_interpolation)*
+                   | macro_interpolation (IDENTIFIER | CONSTANT | macro_interpolation)+ {elementType=expression}
 
 // ==================== Variable References ====================
 
@@ -2283,7 +2289,7 @@ tuple_literal ::= LBRACE NLS tuple_entry_list [heredoc_bodies] macro_argument_tr
 // keep their exact tree shape and arrays, `in` patterns, and typed
 // collections keep the expression-only rule untouched.
 tuple_entry_list ::= macro_argument_trivia tuple_entry (macro_argument_trivia COMMA macro_argument_trivia tuple_entry)* [COMMA macro_argument_trivia] {elementType=expression_list}
-private tuple_entry ::= assignment | expression
+private tuple_entry ::= nested_indexed_assignment | assignment | expression
 
 // ==================== Helper Rules ====================
 

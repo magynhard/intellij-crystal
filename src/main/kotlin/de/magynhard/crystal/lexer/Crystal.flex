@@ -15,6 +15,7 @@ import com.intellij.psi.TokenType;
 
 %{
   private int interpolationDepth = 0;
+  private int macroInterpBraceDepth = 0;
   private int percentDepth = 0;
   private char percentOpenChar = 0;
   private char percentCloseChar = 0;
@@ -428,6 +429,7 @@ import com.intellij.psi.TokenType;
 
   public boolean hasActiveContextState() {
     return interpolationDepth > 0
+        || macroInterpBraceDepth > 0
         || percentDepth > 0
         || !heredocId.isEmpty()
         || heredocReturnState != YYINITIAL
@@ -442,6 +444,7 @@ import com.intellij.psi.TokenType;
 
   public void resetContextState() {
     interpolationDepth = 0;
+    macroInterpBraceDepth = 0;
     percentDepth = 0;
     percentOpenChar = 0;
     percentCloseChar = 0;
@@ -1357,16 +1360,22 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   {WHITE_SPACE}        { return TokenType.WHITE_SPACE; }
   "#" [^\r\n{]*        { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
   "%" {IDENTIFIER}     { macroBodyAtLineStart = false; return CrystalTypes.MACRO_FRESH_VAR; }
-  [^ \t\r\n\{\}#]+    { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
+  [^ \t\r\n\{\}#]+    { String t = yytext().toString();
+                         char last = t.charAt(t.length() - 1);
+                         macroBodyAtLineStart = (last == '=' || last == '(' || last == ',' || last == ';');
+                         return CrystalTypes.MACRO_BODY_CONTENT; }
   "{"                  { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
   "}"                  { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
   [^]                  { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
 }
 
 <MACRO_INTERPOLATION> {
-  "}}?"                { popState(); return CrystalTypes.MACRO_INTERPOLATION_END; }
-  "}}!"                { popState(); return CrystalTypes.MACRO_INTERPOLATION_END; }
-  "}}"                 { popState(); return CrystalTypes.MACRO_INTERPOLATION_END; }
+  "}}?"                { if (macroInterpBraceDepth > 0) { macroInterpBraceDepth--; yypushback(yylength() - 1); return CrystalTypes.RBRACE; }
+                         popState(); return CrystalTypes.MACRO_INTERPOLATION_END; }
+  "}}!"                { if (macroInterpBraceDepth > 0) { macroInterpBraceDepth--; yypushback(yylength() - 1); return CrystalTypes.RBRACE; }
+                         popState(); return CrystalTypes.MACRO_INTERPOLATION_END; }
+  "}}"                 { if (macroInterpBraceDepth > 0) { macroInterpBraceDepth--; yypushback(yylength() - 1); return CrystalTypes.RBRACE; }
+                         popState(); return CrystalTypes.MACRO_INTERPOLATION_END; }
   {WHITE_SPACE}        { return TokenType.WHITE_SPACE; }
   {NEWLINE}            { return CrystalTypes.NEWLINE; }
   {SYMBOL}             { return symbolLiteral(); }
@@ -1412,11 +1421,11 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   ")"                  { return CrystalTypes.RPAREN; }
   "["                  { return CrystalTypes.LBRACKET; }
   "]"                  { return CrystalTypes.RBRACKET; }
-  "{"                  { return CrystalTypes.LBRACE; }
+  "{"                  { macroInterpBraceDepth++; return CrystalTypes.LBRACE; }
   // Nested macro interpolation inside {% ... %}: `@{{ method.id }}` generated
   // accessors (kemal param_parser) mirror the <MACRO_INTERPOLATION> state.
   "{{"                 { pushState(MACRO_INTERPOLATION); return CrystalTypes.MACRO_INTERPOLATION_BEGIN; }
-  "}"                  { return CrystalTypes.RBRACE; }
+  "}"                  { if (macroInterpBraceDepth > 0) macroInterpBraceDepth--; return CrystalTypes.RBRACE; }
   ","                  { return CrystalTypes.COMMA; }
   ";"                  { return CrystalTypes.SEMICOLON; }
   "#"                  { return CrystalTypes.HASH; }

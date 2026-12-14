@@ -14,8 +14,8 @@ public interface CrystalSymbolStringExpression extends PsiLanguageInjectionHost 
   @NotNull
   List<CrystalExpression> getExpressionList();
 
-  @Nullable
-  CrystalMacroInterpolation getMacroInterpolation();
+  @NotNull
+  List<CrystalMacroInterpolation> getMacroInterpolationList();
 
   @NotNull
   List<CrystalPostfixModifier> getPostfixModifierList();
