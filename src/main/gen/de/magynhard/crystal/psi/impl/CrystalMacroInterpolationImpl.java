@@ -28,9 +28,15 @@ public class CrystalMacroInterpolationImpl extends ASTWrapperPsiElement implemen
   }
 
   @Override
-  @NotNull
+  @Nullable
+  public CrystalAssignment getAssignment() {
+    return PsiTreeUtil.getChildOfType(this, CrystalAssignment.class);
+  }
+
+  @Override
+  @Nullable
   public CrystalExpression getExpression() {
-    return notNullChild(PsiTreeUtil.getChildOfType(this, CrystalExpression.class));
+    return PsiTreeUtil.getChildOfType(this, CrystalExpression.class);
   }
 
   @Override

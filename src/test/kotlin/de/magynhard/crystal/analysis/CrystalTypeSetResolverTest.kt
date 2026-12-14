@@ -1466,6 +1466,50 @@ class CrystalTypeSetResolverTest : BasePlatformTestCase() {
         )
     }
 
+    fun testYieldStatementMethodReturnIsUnknownNotNil() {
+        assertUnknown(
+            """
+                class Object
+                  def try(&)
+                    yield self
+                  end
+                end
+                def run(s : String)
+                  x = s.try &.size
+                  <caret>x
+                end
+            """.trimIndent(),
+        )
+    }
+
+    fun testNegatedNilCheckInAndChainNarrowsVariable() {
+        assertTypes(
+            """
+                def run(offset : Int32?, video_id : String?)
+                  if (!offset || offset == 0) && !video_id.nil?
+                    <caret>video_id
+                  end
+                end
+            """.trimIndent(),
+            "String",
+        )
+    }
+
+    fun testNegatedTruthinessNarrowsInElseBranch() {
+        assertTypes(
+            """
+                def run(raw : Int32?)
+                  if !raw
+                    0
+                  else
+                    <caret>raw
+                  end
+                end
+            """.trimIndent(),
+            "Int32",
+        )
+    }
+
     private fun assertUnknown(source: String) {
         assertEquals(CrystalTypeResolution.Unknown, resolve(source))
     }

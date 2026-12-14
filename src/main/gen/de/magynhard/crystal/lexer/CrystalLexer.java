@@ -1235,6 +1235,9 @@ class CrystalLexer implements FlexLexer {
       if (wordStart >= 0 && isBareCalleeStart(wordStart, pos)) return true;
       return false;
     }
+    // A slash directly after a single dot (`x./ 2`, `&.as_i./ 1000`) is the
+    // `/` operator method call, never a regex literal.
+    if (c == '.' && !separatedByWhitespace && (pos == 0 || zzBuffer.charAt(pos - 1) != '.')) return false;
     // After identifiers, constants, numbers, ), ] — it's division, not regex.
     if (c == ')' || c == ']' || c == '"' || c == '\'') return false;
     return true;

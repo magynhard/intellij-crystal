@@ -7,7 +7,10 @@ import com.intellij.psi.PsiElement;
 
 public interface CrystalMacroInterpolation extends PsiElement {
 
-  @NotNull
+  @Nullable
+  CrystalAssignment getAssignment();
+
+  @Nullable
   CrystalExpression getExpression();
 
   @Nullable

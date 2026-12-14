@@ -513,7 +513,9 @@ private macro_body_element ::= MACRO_BODY_CONTENT
                              | NEWLINE
 // Leading/trailing NLS: stdlib writes multi-line interpolations
 // (Enumerable::Reflect#type spans `{{\n raise(...)\n }}` across lines).
-macro_interpolation ::= MACRO_INTERPOLATION_BEGIN NLS expression [postfix_modifier] NLS MACRO_INTERPOLATION_END
+// Macro interpolations may also contain macro variable assignments such as
+// `{{ filename = "views/" + _filename + ".ecr" }}` (invidious helpers/macros.cr).
+macro_interpolation ::= MACRO_INTERPOLATION_BEGIN NLS (assignment | expression [postfix_modifier]) NLS MACRO_INTERPOLATION_END
 
 // Macro forms in expression positions: `x = {% if %} 1 {% else %} 2 {% end %}`
 // (compiler parse_atomic_without_location accepts `{% %}` and `{{ }}` as
@@ -1355,7 +1357,8 @@ namespace_access ::= DOUBLE_COLON (CONSTANT | macro_interpolation) macro_fragmen
 // Keywords that Crystal allows as method names after DOT
 private keyword_as_method ::= keyword_identifier
                              | PLUS | MINUS | STAR | SLASH | PERCENT | DOUBLE_STAR
-                             | EQ | NEQ | BANG_TILDE | LT | GT | LTE | GTE | SPACESHIP
+                             | WRAP_PLUS | WRAP_MINUS | WRAP_STAR | WRAP_DOUBLE_STAR
+                             | EQ | NEQ | CASE_EQ | MATCH_OP | BANG_TILDE | LT | GT | LTE | GTE | SPACESHIP
                             | LSHIFT | RSHIFT | AMPERSAND | PIPE | CARET | TILDE
                             | DOUBLE_SLASH
 
@@ -1560,7 +1563,7 @@ implicit_object_call ::= DOT (IDENTIFIER | keyword_as_method | INSTANCE_VAR | CL
 call_args ::= LPAREN NLS argument_list heredoc_bodies? NLS RPAREN
             | LPAREN RPAREN
 
-argument_list ::= call_argument (macro_argument_trivia COMMA call_argument)* [macro_argument_trivia COMMA] macro_argument_trivia
+argument_list ::= call_argument (macro_argument_trivia COMMA [macro_argument_trivia interleaved_heredoc_bodies] call_argument)* [macro_argument_trivia COMMA] macro_argument_trivia
                 | macro_only_argument_list
 
 // Envelope before trivia-split arguments (PEG longest-match-first): the
@@ -1639,7 +1642,16 @@ private out_argument ::= OUT NLS (IDENTIFIER | INSTANCE_VAR)
 // stdlib `record ToUnsignedInfo(T),\n  value : T,\n  ...` need newline tolerance
 // between entries, while statement boundaries after an untrailing bare call must
 // keep their NEWLINE unconsumed.
-bare_argument_list ::= bare_argument (macro_argument_trivia COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia] bare_argument)* [COMMA macro_argument_trivia]
+// A block-pass argument (`&.foo`, `&block`) always terminates a bare argument list
+// in Crystal so a following comma belongs to an enclosing parenthesized call:
+// `parse_description(renderer.try &.dig?("desc"), video_id)`.
+bare_argument_list ::= bare_block_pass_argument
+                     | bare_non_block_argument (macro_argument_trivia COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia] bare_non_block_argument)* (macro_argument_trivia COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia] bare_block_pass_argument | [COMMA macro_argument_trivia])
+
+bare_block_pass_argument ::= &<<isBlockPassAllowed>> AMPERSAND bare_expression {
+  elementType=bare_argument
+}
+private bare_non_block_argument ::= !(&<<isBlockPassAllowed>> AMPERSAND) bare_argument
 
 // The first argument's LPAREN is a grouped expression, not call_args. Alias the
 // complete sequence to BARE_ARGUMENT_LIST so every call consumer sees all
@@ -1934,7 +1946,8 @@ heredoc_bodies ::= heredoc_literal+
 // guarded so a following marker (`<<-B`) still parses as an argument, never
 // as a body. A second comma after the body stays rejected exactly like the
 // compiler (`f <<-X,\n body\n X\n, y` is "unexpected token ','"); parenthesized
-// mid-list bodies are rejected the same way ("unterminated call").
+// mid-list bodies (`PG_DB.query_all(<<-SQL,\n ...\n SQL\n arg)`) are valid
+// Crystal and use the same interleaved body rule.
 interleaved_heredoc_bodies ::= (&<<isHeredocBodyOpener>> heredoc_literal)+ {elementType=heredoc_bodies}
 
 // Word arrays (%w/%W) get their own BEGIN/END pair so type inference can

@@ -880,6 +880,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         statement.unlessStatement != null -> resolve(statement.unlessStatement!!)
         statement.beginStatement != null -> resolveBegin(statement.beginStatement!!)
         statement.returnStatement != null -> resolve(statement.returnStatement!!)
+        statement.yieldStatement != null || statement.withYieldStatement != null -> CrystalTypeResolution.Unknown
         else -> knownType("Nil")
     }
 
@@ -2273,6 +2274,11 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
         ) {
             return trueAndSegments(splitLogicalSegments(children, CrystalTypes.AND_AND), target, name, incoming)
         }
+        if (children.size >= 2 && children.first().node.elementType == CrystalTypes.BANG &&
+            children.none { it.node.elementType == CrystalTypes.AND_AND || it.node.elementType == CrystalTypes.OR_OR }
+        ) {
+            return narrowedBranchStateForParts(children.drop(1), target, name, incoming, !conditionHolds)
+        }
         // Conditional assignment binds first, then the truthiness test applies.
         val assignment = listOfNotNull(
             target as? CrystalAssignment,
@@ -2324,6 +2330,11 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             parts.none { it.node.elementType == CrystalTypes.OR_OR }
         ) {
             return trueAndSegments(splitLogicalSegments(parts, CrystalTypes.AND_AND), context, name, incoming)
+        }
+        if (parts.size >= 2 && parts.first().node.elementType == CrystalTypes.BANG &&
+            parts.none { it.node.elementType == CrystalTypes.AND_AND || it.node.elementType == CrystalTypes.OR_OR }
+        ) {
+            return narrowedBranchStateForParts(parts.drop(1), context, name, incoming, !conditionHolds)
         }
         if (parts.size == 3 && parts[0].firstChild == null &&
             parts[0].node.elementType == CrystalTypes.IDENTIFIER && parts[0].text == name &&

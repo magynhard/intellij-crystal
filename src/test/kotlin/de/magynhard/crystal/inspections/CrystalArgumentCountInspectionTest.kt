@@ -3878,4 +3878,17 @@ class CrystalArgumentCountInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testBlockPassInBareCallDoesNotSwallowOuterCommaArgument() {
+        myFixture.configureByText("parser_try.cr", """
+            def parse_description(desc, video_id)
+            end
+
+            def parse(renderer, video_id)
+              parse_description(renderer.try &.dig?("attributedDescription"), video_id)
+              <error descr="Missing required argument(s): 'video_id'">parse_description</error>(renderer.try &.dig?("attributedDescription"))
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }
