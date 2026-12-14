@@ -10,4 +10,10 @@ public interface CrystalHashEntry extends PsiElement {
   @NotNull
   List<CrystalExpression> getExpressionList();
 
+  @Nullable
+  CrystalNestedAssignment getNestedAssignment();
+
+  @Nullable
+  CrystalNestedIndexedAssignment getNestedIndexedAssignment();
+
 }

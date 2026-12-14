@@ -16,6 +16,7 @@ import com.intellij.psi.TokenType;
 %{
   private int interpolationDepth = 0;
   private int macroInterpBraceDepth = 0;
+  private int macroBodyInterpDepth = 0;
   private int percentDepth = 0;
   private char percentOpenChar = 0;
   private char percentCloseChar = 0;
@@ -451,6 +452,7 @@ import com.intellij.psi.TokenType;
   public boolean hasActiveContextState() {
     return interpolationDepth > 0
         || macroInterpBraceDepth > 0
+        || macroBodyInterpDepth > 0
         || percentDepth > 0
         || !percentStack.isEmpty()
         || !heredocId.isEmpty()
@@ -467,6 +469,7 @@ import com.intellij.psi.TokenType;
   public void resetContextState() {
     interpolationDepth = 0;
     macroInterpBraceDepth = 0;
+    macroBodyInterpDepth = 0;
     percentDepth = 0;
     percentOpenChar = 0;
     percentCloseChar = 0;
@@ -661,7 +664,7 @@ CHAR_LITERAL = "'" ( [^'\\] | {CHAR_ESCAPE} ) "'"
 // when another `=` follows immediately.
 SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
 
-%state STRING INTERPOLATION REGEX BACKTICK PERCENT_LITERAL HEREDOC_BODY HEREDOC_PREAMBLE MACRO_BODY MACRO_INTERPOLATION MACRO_CONTROL
+%state STRING INTERPOLATION REGEX BACKTICK PERCENT_LITERAL HEREDOC_BODY HEREDOC_PREAMBLE MACRO_BODY MACRO_BODY_STRING MACRO_BODY_INTERP MACRO_INTERPOLATION MACRO_CONTROL
 
 %%
 
@@ -1188,6 +1191,9 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
                           return enterPercentLiteral(yycharat(yylength() - 1), CrystalTypes.STRING_LITERAL, false, false, false, CrystalTypes.PERCENT_LITERAL_BEGIN);
                         }
   "%" [\(\[\{<|]      { return enterPercentLiteral(yycharat(yylength() - 1), CrystalTypes.STRING_LITERAL, true, false, true, CrystalTypes.PERCENT_LITERAL_BEGIN); }
+  "%" {IDENTIFIER}     { if (freshVariableAllowed()) { return CrystalTypes.MACRO_FRESH_VAR; }
+                         yypushback(yylength() - 1);
+                         return CrystalTypes.PERCENT; }
   "<"                  { return CrystalTypes.LT; }
   ">"                  { return CrystalTypes.GT; }
   "&"                  { return CrystalTypes.AMPERSAND; }
@@ -1329,6 +1335,9 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   // end at EOF
   "end"               { macroBodyAtLineStart = false; if (macroBodyDepth == 0) { yybegin(YYINITIAL); return CrystalTypes.END; }
                          macroBodyDepth--; return CrystalTypes.MACRO_BODY_CONTENT; }
+  // Abstract method declarations inside macro bodies have no matching `end`.
+  "abstract" [ \t]+ "def" / [ \t\r\n(]
+                       { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
   // Block openers that always start blocks (never postfix)
   ("def" | "class" | "module" | "struct" | "enum" | "lib" | "fun" | "macro" | "case" | "begin" | "do" | "select" | "annotation") / [ \t\r\n(]
                        { macroBodyDepth++; macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
@@ -1337,15 +1346,41 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
                        { if (macroBodyAtLineStart) { macroBodyDepth++; } macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
   {NEWLINE}            { macroBodyAtLineStart = true; return CrystalTypes.NEWLINE; }
   {WHITE_SPACE}        { return TokenType.WHITE_SPACE; }
+  \"                   { macroBodyAtLineStart = false; pushState(MACRO_BODY_STRING); return CrystalTypes.MACRO_BODY_CONTENT; }
   "#" [^\r\n{]*        { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
   "%" {IDENTIFIER}     { macroBodyAtLineStart = false; return CrystalTypes.MACRO_FRESH_VAR; }
-  [^ \t\r\n\{\}#]+    { String t = yytext().toString();
+  [^ \t\r\n\{\}#\"]+   { String t = yytext().toString();
                          char last = t.charAt(t.length() - 1);
                          macroBodyAtLineStart = (last == '=' || last == '(' || last == ',' || last == ';');
                          return CrystalTypes.MACRO_BODY_CONTENT; }
   "{"                  { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
   "}"                  { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
   [^]                  { macroBodyAtLineStart = false; return CrystalTypes.MACRO_BODY_CONTENT; }
+}
+
+<MACRO_BODY_STRING> {
+  \"                   { popState(); return CrystalTypes.MACRO_BODY_CONTENT; }
+  "\\" .               { return CrystalTypes.MACRO_BODY_CONTENT; }
+  "#{"                 { depthStack.push(macroBodyInterpDepth); macroBodyInterpDepth = 1; pushState(MACRO_BODY_INTERP); return CrystalTypes.MACRO_BODY_CONTENT; }
+  "{{"                 { pushState(MACRO_INTERPOLATION); return CrystalTypes.MACRO_INTERPOLATION_BEGIN; }
+  "{%"                 { pushState(MACRO_CONTROL); return CrystalTypes.MACRO_CONTROL_BEGIN; }
+  "#"                  { return CrystalTypes.MACRO_BODY_CONTENT; }
+  "{"                  { return CrystalTypes.MACRO_BODY_CONTENT; }
+  [^\"\\{#]+           { return CrystalTypes.MACRO_BODY_CONTENT; }
+}
+
+<MACRO_BODY_INTERP> {
+  \"                   { pushState(MACRO_BODY_STRING); return CrystalTypes.MACRO_BODY_CONTENT; }
+  "{{"                 { pushState(MACRO_INTERPOLATION); return CrystalTypes.MACRO_INTERPOLATION_BEGIN; }
+  "{%"                 { pushState(MACRO_CONTROL); return CrystalTypes.MACRO_CONTROL_BEGIN; }
+  "{"                  { macroBodyInterpDepth++; return CrystalTypes.MACRO_BODY_CONTENT; }
+  "}"                  { macroBodyInterpDepth--;
+                         if (macroBodyInterpDepth == 0) {
+                           macroBodyInterpDepth = depthStack.isEmpty() ? 0 : depthStack.pop();
+                           popState();
+                         }
+                         return CrystalTypes.MACRO_BODY_CONTENT; }
+  [^\"\{\}]+           { return CrystalTypes.MACRO_BODY_CONTENT; }
 }
 
 <MACRO_INTERPOLATION> {
@@ -1356,10 +1391,16 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   "}}"                 { if (macroInterpBraceDepth > 0) { macroInterpBraceDepth--; yypushback(yylength() - 1); return CrystalTypes.RBRACE; }
                          popState(); return CrystalTypes.MACRO_INTERPOLATION_END; }
   {WHITE_SPACE}        { return TokenType.WHITE_SPACE; }
+  "\\" [ \t]* {NEWLINE} { return TokenType.WHITE_SPACE; }
   {NEWLINE}            { return CrystalTypes.NEWLINE; }
+  {LINE_COMMENT}       { return CrystalTypes.LINE_COMMENT; }
   {SYMBOL}             { return symbolLiteral(); }
   ":\"" / [^]          { pushState(STRING); return CrystalTypes.SYMBOL_COLON; }
   "if"                 { return CrystalTypes.IF; }
+  "else"               { return CrystalTypes.ELSE; }
+  "elsif"              { return CrystalTypes.ELSIF; }
+  "then"               { return CrystalTypes.THEN; }
+  "of"                 { return CrystalTypes.OF; }
   "unless"             { return CrystalTypes.UNLESS; }
   "while"              { return CrystalTypes.WHILE; }
   "until"              { return CrystalTypes.UNTIL; }
@@ -1407,7 +1448,8 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   "}"                  { if (macroInterpBraceDepth > 0) macroInterpBraceDepth--; return CrystalTypes.RBRACE; }
   ","                  { return CrystalTypes.COMMA; }
   ";"                  { return CrystalTypes.SEMICOLON; }
-  "#"                  { return CrystalTypes.HASH; }
+  "\\" [ \t]* {NEWLINE} { return TokenType.WHITE_SPACE; }
+  {LINE_COMMENT}       { return CrystalTypes.LINE_COMMENT; }
   "<=>"                { return CrystalTypes.SPACESHIP; }
   "<="                 { return CrystalTypes.LTE; }
   ">="                 { return CrystalTypes.GTE; }
@@ -1417,6 +1459,19 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   "^"                  { return CrystalTypes.CARET; }
   "~"                  { return CrystalTypes.TILDE; }
   "%"                  { return CrystalTypes.PERCENT; }
+  "+="                 { return CrystalTypes.PLUS_ASSIGN; }
+  "-="                 { return CrystalTypes.MINUS_ASSIGN; }
+  "*="                 { return CrystalTypes.STAR_ASSIGN; }
+  "/="                 { if (isRegexAllowed()) { yypushback(1); pushState(REGEX); return CrystalTypes.REGEX_BEGIN; } return CrystalTypes.SLASH_ASSIGN; }
+  "%="                 { return CrystalTypes.PERCENT_ASSIGN; }
+  "||="                { return CrystalTypes.OR_OR_ASSIGN; }
+  "&&="                { return CrystalTypes.AND_AND_ASSIGN; }
+  "&="                 { return CrystalTypes.AMPERSAND_ASSIGN; }
+  "|="                 { return CrystalTypes.PIPE_ASSIGN; }
+  "^="                 { return CrystalTypes.CARET_ASSIGN; }
+  "<<="                { return CrystalTypes.LSHIFT_ASSIGN; }
+  ">>="                { return CrystalTypes.RSHIFT_ASSIGN; }
+  "**="                { return CrystalTypes.DOUBLE_STAR_ASSIGN; }
   "="                  { return CrystalTypes.ASSIGN; }
   "+"                  { return CrystalTypes.PLUS; }
   "-"                  { return CrystalTypes.MINUS; }
@@ -1599,7 +1654,8 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   "."                  { return CrystalTypes.DOT; }
   ":"                  { return CrystalTypes.COLON; }
   ";"                  { return CrystalTypes.SEMICOLON; }
-  "#"                  { return CrystalTypes.HASH; }
+  "\\" [ \t]* {NEWLINE} { return TokenType.WHITE_SPACE; }
+  {LINE_COMMENT}       { return CrystalTypes.LINE_COMMENT; }
   "=="                 { return CrystalTypes.EQ; }
   "!="                 { return CrystalTypes.NEQ; }
   "=~"                 { return CrystalTypes.MATCH_OP; }
@@ -1621,6 +1677,19 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   "^"                  { return CrystalTypes.CARET; }
   "~"                  { return CrystalTypes.TILDE; }
   "%"                  { return CrystalTypes.PERCENT; }
+  "+="                 { return CrystalTypes.PLUS_ASSIGN; }
+  "-="                 { return CrystalTypes.MINUS_ASSIGN; }
+  "*="                 { return CrystalTypes.STAR_ASSIGN; }
+  "/="                 { if (isRegexAllowed()) { yypushback(1); pushState(REGEX); return CrystalTypes.REGEX_BEGIN; } return CrystalTypes.SLASH_ASSIGN; }
+  "%="                 { return CrystalTypes.PERCENT_ASSIGN; }
+  "||="                { return CrystalTypes.OR_OR_ASSIGN; }
+  "&&="                { return CrystalTypes.AND_AND_ASSIGN; }
+  "&="                 { return CrystalTypes.AMPERSAND_ASSIGN; }
+  "|="                 { return CrystalTypes.PIPE_ASSIGN; }
+  "^="                 { return CrystalTypes.CARET_ASSIGN; }
+  "<<="                { return CrystalTypes.LSHIFT_ASSIGN; }
+  ">>="                { return CrystalTypes.RSHIFT_ASSIGN; }
+  "**="                { return CrystalTypes.DOUBLE_STAR_ASSIGN; }
   "="                  { return CrystalTypes.ASSIGN; }
   "+"                  { return CrystalTypes.PLUS; }
   "-"                  { return CrystalTypes.MINUS; }

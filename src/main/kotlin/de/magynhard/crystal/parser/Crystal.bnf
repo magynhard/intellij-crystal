@@ -632,8 +632,12 @@ private macro_control_token ::= IDENTIFIER | CONSTANT | INSTANCE_VAR | CLASS_VAR
     | INCLUDE | EXTEND | ABSTRACT | PRIVATE | PROTECTED
     | LPAREN | RPAREN | LBRACKET | RBRACKET | LBRACE | RBRACE | COMMA | DOT | COLON
     | EQ | NEQ | LT | GT | LTE | GTE | SPACESHIP | MATCH_OP | BANG_TILDE | OR_OR | AND_AND | PIPE | AMPERSAND | CARET | TILDE
-    | ASSIGN | PLUS | MINUS | STAR | DOUBLE_STAR | SLASH | DOUBLE_SLASH | DOUBLE_SLASH_ASSIGN | LSHIFT | RSHIFT | QUESTION | BANG | DOTDOT | DOTDOTDOT
-    | DOUBLE_COLON | PERCENT
+    | ASSIGN | PLUS_ASSIGN | MINUS_ASSIGN | STAR_ASSIGN | SLASH_ASSIGN | PERCENT_ASSIGN
+    | OR_OR_ASSIGN | AND_AND_ASSIGN | AMPERSAND_ASSIGN | PIPE_ASSIGN | CARET_ASSIGN
+    | LSHIFT_ASSIGN | RSHIFT_ASSIGN | DOUBLE_STAR_ASSIGN
+    | PLUS | MINUS | STAR | DOUBLE_STAR | SLASH | DOUBLE_SLASH | DOUBLE_SLASH_ASSIGN | LSHIFT | RSHIFT | QUESTION | BANG | DOTDOT | DOTDOTDOT
+    | DOUBLE_COLON | PERCENT | OF | CASE | WHEN | THEN | ENSURE | NEXT | BREAK | RETURN | DO | SELF | SUPER
+    | IS_A | RESPONDS_TO | NIL_QUESTION | AS | AS_QUESTION | TYPEOF | SIZEOF | INSTANCE_SIZEOF | ALIGNOF | INSTANCE_ALIGNOF | POINTEROF | OFFSETOF | UNINITIALIZED | OUT | WITH | FORALL | PREVIOUS_DEF | SELECT | UNDERSCORE
     | NEWLINE | SEMICOLON | HASH | AT | ARROW | DOUBLE_ARROW | ANNOTATION
     // Interpolations inside strings under macro depth (`\{% raise "…{{x}}…" %}`
     // lex as real macro nodes, so the soup accepts the composite last — plain
@@ -694,8 +698,7 @@ private lib_fun_unnamed_parameter ::= LPAREN type_reference (COMMA type_referenc
 // compiler even with default or type.
 private keyword_parameter_name ::= OF | UNION | UNINITIALIZED | FORALL | PREVIOUS_DEF | WHEN
 
-private param_prefix ::= annotation_usage
-                       | macro_control
+private param_prefix ::= (annotation_usage | macro_control) NLS
 // Explicit call-site name plus internal binding/storage target. This longer
 // IDENTIFIER-prefixed form must precede the single-name alternative (PEG).
 // Any keyword is a valid call-site label (`def pos(location, end end_pos =
@@ -727,7 +730,7 @@ parameter ::= param_prefix* (IDENTIFIER | keyword_identifier | string_parameter_
             | param_prefix* [STAR | AMPERSAND] (IDENTIFIER | instance_var_access | class_var_access | keyword_parameter_name) [COLON type_reference] [ASSIGN expression]
             | param_prefix* AMPERSAND COLON type_union (COMMA type_union)* ARROW [type_union]
             | param_prefix* AMPERSAND [COLON type_reference]
-            | param_prefix* LPAREN IDENTIFIER (COMMA IDENTIFIER)* RPAREN
+            | param_prefix* LPAREN tuple_destructure_item (COMMA NLS tuple_destructure_item)* [COMMA] RPAREN
 // Macro-generated splat fragments (`def initialize({{ properties.map do
 // |field| ... end.splat }})` in macros.cr `record`, `def {{name.id}}(
 // {{operands.splat(", ")}}*, node : ASTNode?)` in the interpreter): the
@@ -740,6 +743,8 @@ parameter ::= param_prefix* (IDENTIFIER | keyword_identifier | string_parameter_
   mixin="de.magynhard.crystal.psi.impl.CrystalParameterMixin"
 }
 private macro_spliced_parameter_name ::= IDENTIFIER macro_interpolation (IDENTIFIER | CONSTANT | macro_interpolation)*
+private tuple_destructure_item ::= LPAREN tuple_destructure_item (COMMA NLS tuple_destructure_item)* [COMMA] RPAREN
+                                 | IDENTIFIER | UNDERSCORE
 private bare_splat_separator ::= STAR &(COMMA | RPAREN | NEWLINE)
 
 // String-literal external parameter names (`def fetch("http-header" internal)`,
@@ -1473,8 +1478,8 @@ grouped_expression ::= LPAREN NLS expression [assign_op NLS expression] (SEMICOL
 // RESPONDS_TO are distinct tokens (never IDENTIFIER), so no PEG-ordering
 // hazard arises; AS/AS_QUESTION/NIL_QUESTION stay excluded (no audit
 // evidence) and keyword_as_method stays DOT-only.
-private call_callee ::= IDENTIFIER | CONSTANT | SELECT | IS_A | RESPONDS_TO
-private bare_call_callee ::= IDENTIFIER | CONSTANT | SELECT | IS_A | RESPONDS_TO
+private call_callee ::= IDENTIFIER | CONSTANT | SELECT | IS_A | RESPONDS_TO | NIL_QUESTION
+private bare_call_callee ::= IDENTIFIER | CONSTANT | SELECT | IS_A | RESPONDS_TO | NIL_QUESTION
 
 method_call_expression ::= &<<isRecordDeclaration>> IDENTIFIER (call_args | bare_argument_list) DO !PIPE class_body END
                           // A loose parenthesized first bare argument may carry
@@ -1574,7 +1579,7 @@ call_args ::= LPAREN NLS argument_list heredoc_bodies_with_postfix? NLS RPAREN
 
 heredoc_bodies_with_postfix ::= heredoc_bodies (NLS dot_call_access)* {elementType=heredoc_bodies}
 
-argument_list ::= call_argument (macro_argument_trivia COMMA [macro_argument_trivia interleaved_heredoc_bodies] call_argument)* [macro_argument_trivia COMMA] macro_argument_trivia
+argument_list ::= call_argument (macro_argument_trivia COMMA [macro_argument_trivia interleaved_heredoc_bodies] call_argument | NEWLINE+ macro_argument_trivia &MACRO_INTERPOLATION_BEGIN call_argument)* [macro_argument_trivia COMMA] macro_argument_trivia
                 | macro_only_argument_list
 
 // Envelope before trivia-split arguments (PEG longest-match-first): the
@@ -1657,7 +1662,7 @@ private out_argument ::= OUT NLS (IDENTIFIER | INSTANCE_VAR)
 // in Crystal so a following comma belongs to an enclosing parenthesized call:
 // `parse_description(renderer.try &.dig?("desc"), video_id)`.
 bare_argument_list ::= bare_block_pass_argument
-                     | bare_non_block_argument (macro_argument_trivia COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia] bare_non_block_argument)* (macro_argument_trivia COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia] bare_block_pass_argument | [COMMA macro_argument_trivia])
+                     | bare_non_block_argument (macro_argument_trivia COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia] bare_non_block_argument)* (macro_argument_trivia COMMA macro_argument_trivia [interleaved_heredoc_bodies macro_argument_trivia] bare_block_pass_argument | [COMMA macro_argument_trivia]) macro_control*
 
 bare_block_pass_argument ::= &<<isBlockPassAllowed>> AMPERSAND bare_expression {
   elementType=bare_argument
@@ -1719,7 +1724,7 @@ private absolute_namespace_bare_expression ::= &DOUBLE_COLON expression
 // and the record macro generates the accessor from the variable. Compact-colon
 // shorthands (`@x: 1`) stay invalid, matching the compiler, so only the
 // type-shaped form widens.
-private named_type_bare_argument ::= (IDENTIFIER | keyword_identifier | instance_var_access | class_var_access | macro_interpolation) spaced_colon type_reference [named_type_default] {pin=2}
+private named_type_bare_argument ::= (IDENTIFIER | keyword_identifier | instance_var_access | class_var_access | macro_interpolation) spaced_colon type_reference [named_type_default]
 
 // Wrapped so the optional default stays inside a private rule: GrammarKit's
 // @NotNull inference flips unrelated element accessors (CrystalTupleLiteral,
@@ -1898,6 +1903,7 @@ private literal ::= macro_spliced_literal
                   | regex_expression
                   | command_expression
                   | NIL
+                  | NIL_QUESTION
                   | TRUE
                   | FALSE
                   | SELF
@@ -1988,6 +1994,7 @@ private percent_symbol_content ::= SYMBOL_LITERAL | interpolation_expression | N
 // inject into quoted symbol strings; the macro form has no string content
 // and is excluded by the mixin's host gate, not by the grammar.
 symbol_string_expression ::= SYMBOL_COLON (STRING_LITERAL | STRING_ESCAPE | interpolation_expression)+
+                            | SYMBOL_LITERAL &<<isTokenTightAfterPreviousToken>> macro_interpolation macro_fragment_suffix*
                             | COLON &<<isTokenTightAfterPreviousToken>> macro_interpolation macro_fragment_suffix* {
   mixin="de.magynhard.crystal.psi.impl.CrystalSymbolStringExpressionMixin"
   implements="com.intellij.psi.PsiLanguageInjectionHost"
@@ -2062,8 +2069,8 @@ private macro_only_hash_entry_list ::= NEWLINE* macro_control (NEWLINE | macro_c
 // existing macro_if_envelope inside expression, and admitting a lone
 // macro_control first would commit the opening tag and strand the branch
 // bodies (PEG never retries the expression alternative).
-hash_entry ::= keyword_identifier compact_colon NLS expression
-             | hash_key (DOUBLE_ARROW | COLON) expression
+hash_entry ::= keyword_identifier compact_colon NLS (nested_indexed_assignment | nested_assignment | expression)
+             | hash_key (DOUBLE_ARROW | COLON) NLS (nested_indexed_assignment | nested_assignment | expression)
 
 // The key is usually a plain expression. Macro-generated `{% for %}` bodies
 // fuse a literal prefix with interpolations (`bitreverse{{n}}:` in
@@ -2237,7 +2244,7 @@ private pointerof_qualified_instance_var ::= (instance_var_access | class_var_ac
 
 private pointerof_receiver_access ::= &(NLS DOT (IDENTIFIER | CONSTANT | keyword_as_method | macro_interpolation)) NLS dot_call_access
 
-private pointerof_terminal_ivar_access ::= &(NLS DOT INSTANCE_VAR) NLS dot_call_access
+private pointerof_terminal_ivar_access ::= &(NLS DOT (INSTANCE_VAR | AT macro_interpolation)) NLS dot_call_access
 
 offsetof_expression ::= OFFSETOF LPAREN NLS type_reference COMMA NLS (instance_var_access | INTEGER_LITERAL) NLS RPAREN {pin=1}
 
