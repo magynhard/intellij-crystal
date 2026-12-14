@@ -242,29 +242,50 @@ class CrystalLanguageCommentInjectionTest : BasePlatformTestCase() {
 
     // ==================== Generic IntelliLang contributor silencer ====================
 
-    // Direct call by design: the platform's generic comment injector only
-    // contributes when a user-configured injection matches, which never
-    // exists in fixtures — a behavioral count assertion would stay green
-    // with or without the opt-out (verified via override flip). The direct
-    // assertion is the only precise guard; the override itself stays because
-    // production environments with configured injections would double-inject
-    // without it. The platform method is deprecated forRemoval but still
-    // live dispatch (CommentLanguageInjector consults it per host).
-    @Suppress("DEPRECATION")
     fun testGenericCommentContributorStaysSilentForCrystalHosts() {
         myFixture.configureByText("main.cr", "# language=SQL\ns = \"SELECT 1\"\n")
         val host = PsiTreeUtil.findChildrenOfType(myFixture.file, CrystalStringExpression::class.java).first()
 
-        // CommentLanguageInjector's contract: for a host with an applicable
-        // LanguageInjectionSupport that does NOT use the default comment
-        // injector, the generic comment contribution is skipped. Crystal owns
-        // comment-driven injection (alias resolution, interpolation splitting),
-        // so its support must opt out — otherwise the platform double-injects.
+        // CrystalLanguageInjectionSupport marks Crystal hosts as applicable so
+        // CommentLanguageInjector attaches supportId="crystal"; Crystal's primary
+        // LanguageInjectionPerformer then intercepts comment-driven injections
+        // without overriding the scheduled-for-removal useDefaultCommentInjector().
         val crystalSupport = org.intellij.plugins.intelliLang.inject.InjectorUtils
             .getActiveInjectionSupports()
             .find { it.id == "crystal" }
         assertNotNull("CrystalLanguageInjectionSupport must be registered", crystalSupport)
         assertTrue(crystalSupport!!.isApplicableTo(host))
-        assertFalse("Crystal must opt out of the generic comment injector", crystalSupport.useDefaultCommentInjector())
+
+        val performers = com.intellij.lang.injection.general.LanguageInjectionPerformer.INJECTOR_EXTENSION
+            .allForLanguage(CrystalLanguage)
+        val crystalPerformer = performers.filterIsInstance<de.magynhard.crystal.injection.CrystalLanguageInjectionPerformer>()
+            .firstOrNull()
+        assertNotNull("CrystalLanguageInjectionPerformer must be registered for Crystal", crystalPerformer)
+        assertTrue("CrystalLanguageInjectionPerformer must be primary", crystalPerformer!!.isPrimary())
+
+        val commentInjection = com.intellij.lang.injection.general.SimpleInjection(
+            com.intellij.lang.Language.ANY, "", "", "crystal"
+        )
+        val commentRegistrar = FakeInjectionRegistrar()
+        assertTrue(
+            "Comment-contributed injection must be claimed so fallback performer stays silent",
+            crystalPerformer.performInjection(commentRegistrar, commentInjection, host)
+        )
+        assertFalse(
+            "Suppressed comment injection must not start a duplicate injection",
+            commentRegistrar.started
+        )
+        assertTrue(
+            "Suppressed comment injection must not register duplicate places",
+            commentRegistrar.places.isEmpty()
+        )
+
+        val temporaryInjection = com.intellij.lang.injection.general.SimpleInjection(
+            com.intellij.lang.Language.ANY, "", "", "Temporary"
+        )
+        assertFalse(
+            "Temporary injections must fall through to IntelliLang's default performer",
+            crystalPerformer.performInjection(FakeInjectionRegistrar(), temporaryInjection, host)
+        )
     }
 }

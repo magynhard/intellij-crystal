@@ -189,7 +189,7 @@ class CrystalSettingsConfigurable private constructor(
             // Re-run highlighting so Ameba diagnostics appear or disappear
             // without waiting for the next keystroke; stdlib roots are
             // untouched by Ameba settings.
-            DaemonCodeAnalyzer.getInstance(project).restart()
+            DaemonCodeAnalyzer.getInstance(project).restart("Crystal Ameba settings changed")
         }
         // Invalidate any cached stdlib path so the next call re-runs
         // `crystal env CRYSTAL_PATH` against the newly configured SDK.

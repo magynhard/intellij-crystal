@@ -73,7 +73,7 @@ object AmebaInstall {
         if (AmebaBinary.resolve(project) != null) return false
         if (AmebaBinary.versionProblem(project) != null) return false
         return try {
-            com.intellij.openapi.application.ReadAction.compute<Boolean, RuntimeException> {
+            com.intellij.openapi.application.ReadAction.computeBlocking<Boolean, RuntimeException> {
                 CrystalProjectDetector.isCrystalProject(project)
             }
         } catch (_: Exception) {

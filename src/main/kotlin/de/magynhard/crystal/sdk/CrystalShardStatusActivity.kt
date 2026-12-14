@@ -19,7 +19,7 @@ class CrystalShardStatusActivity : ProjectActivity, DumbAware {
     override suspend fun execute(project: Project) {
         ApplicationManager.getApplication().executeOnPooledThread {
             if (project.isDisposed) return@executeOnPooledThread
-            val problems = ReadAction.compute<List<CrystalShardStatus.Entry>, RuntimeException> {
+            val problems = ReadAction.computeBlocking<List<CrystalShardStatus.Entry>, RuntimeException> {
                 if (project.isDisposed) emptyList() else CrystalShardStatus.problems(project)
             }
             if (problems.isEmpty()) return@executeOnPooledThread

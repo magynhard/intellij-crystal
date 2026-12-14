@@ -98,7 +98,7 @@ object AmebaFix {
         val errorOutput = stripAnsi(result.stderr).trim()
         ApplicationManager.getApplication().invokeLater {
             VfsUtil.markDirtyAndRefresh(false, true, true, File(file.path))
-            DaemonCodeAnalyzer.getInstance(project).restart()
+            DaemonCodeAnalyzer.getInstance(project).restart("Ameba fix applied")
             when (classifyFixOutcome(result.exitCode, changed, errorOutput.isNotEmpty())) {
                 FixOutcome.CLEAN -> {}
                 FixOutcome.FIXED -> AmebaNotifications.info(

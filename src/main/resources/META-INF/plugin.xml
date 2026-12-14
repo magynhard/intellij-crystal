@@ -639,6 +639,9 @@
               and :"symbol" strings -->
         <multiHostInjector
                 implementation="de.magynhard.crystal.injection.CrystalHeredocInjector"/>
+        <languageInjectionPerformer
+                language="Crystal"
+                implementationClass="de.magynhard.crystal.injection.CrystalLanguageInjectionPerformer"/>
 
         <elementManipulator
                 forClass="de.magynhard.crystal.psi.CrystalHeredocLiteral"
