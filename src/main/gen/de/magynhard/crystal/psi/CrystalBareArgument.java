@@ -101,6 +101,9 @@ public interface CrystalBareArgument extends PsiElement {
   List<CrystalNestedAssignment> getNestedAssignmentList();
 
   @NotNull
+  List<CrystalNestedIndexedAssignment> getNestedIndexedAssignmentList();
+
+  @NotNull
   List<CrystalOffsetofExpression> getOffsetofExpressionList();
 
   @NotNull

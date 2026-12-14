@@ -35,6 +35,12 @@ public class CrystalPostfixModifierImpl extends ASTWrapperPsiElement implements 
 
   @Override
   @Nullable
+  public CrystalNestedIndexedAssignment getNestedIndexedAssignment() {
+    return PsiTreeUtil.getChildOfType(this, CrystalNestedIndexedAssignment.class);
+  }
+
+  @Override
+  @Nullable
   public CrystalPostfixConditionAssignment getPostfixConditionAssignment() {
     return PsiTreeUtil.getChildOfType(this, CrystalPostfixConditionAssignment.class);
   }

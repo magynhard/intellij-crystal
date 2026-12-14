@@ -16,6 +16,9 @@ public interface CrystalMultiAssignment extends PsiElement {
   @NotNull
   List<CrystalMultiAssignTarget> getMultiAssignTargetList();
 
+  @NotNull
+  List<CrystalNestedIndexedAssignment> getNestedIndexedAssignmentList();
+
   @Nullable
   CrystalPostfixModifier getPostfixModifier();
 

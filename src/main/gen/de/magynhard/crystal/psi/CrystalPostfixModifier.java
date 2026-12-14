@@ -11,6 +11,9 @@ public interface CrystalPostfixModifier extends PsiElement {
   CrystalExpression getExpression();
 
   @Nullable
+  CrystalNestedIndexedAssignment getNestedIndexedAssignment();
+
+  @Nullable
   CrystalPostfixConditionAssignment getPostfixConditionAssignment();
 
   @Nullable

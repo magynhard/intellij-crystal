@@ -9,6 +9,9 @@ import com.intellij.psi.PsiLanguageInjectionHost;
 public interface CrystalHeredocLiteral extends PsiLanguageInjectionHost {
 
   @NotNull
+  List<CrystalAssignment> getAssignmentList();
+
+  @NotNull
   List<CrystalExpression> getExpressionList();
 
   @NotNull

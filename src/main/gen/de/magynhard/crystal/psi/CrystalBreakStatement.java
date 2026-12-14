@@ -16,6 +16,9 @@ public interface CrystalBreakStatement extends CrystalAbruptStatement {
   @NotNull
   List<CrystalNestedAssignment> getNestedAssignmentList();
 
+  @NotNull
+  List<CrystalNestedIndexedAssignment> getNestedIndexedAssignmentList();
+
   @Nullable
   CrystalPostfixModifier getPostfixModifier();
 

@@ -46,6 +46,12 @@ public class CrystalBreakStatementImpl extends ASTWrapperPsiElement implements C
   }
 
   @Override
+  @NotNull
+  public List<CrystalNestedIndexedAssignment> getNestedIndexedAssignmentList() {
+    return PsiTreeUtil.getChildrenOfTypeAsList(this, CrystalNestedIndexedAssignment.class);
+  }
+
+  @Override
   @Nullable
   public CrystalPostfixModifier getPostfixModifier() {
     return PsiTreeUtil.getChildOfType(this, CrystalPostfixModifier.class);

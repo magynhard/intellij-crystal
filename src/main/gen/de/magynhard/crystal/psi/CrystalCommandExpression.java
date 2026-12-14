@@ -8,6 +8,9 @@ import com.intellij.psi.PsiElement;
 public interface CrystalCommandExpression extends PsiElement {
 
   @NotNull
+  List<CrystalAssignment> getAssignmentList();
+
+  @NotNull
   List<CrystalExpression> getExpressionList();
 
   @NotNull

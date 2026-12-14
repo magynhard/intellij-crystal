@@ -843,7 +843,7 @@ private expression_assign_suffix ::= assign_op NLS (nested_assignment | nested_i
 // guards x by both), so no associativity commitment is encoded.
 postfix_modifier ::= (IF | UNLESS | RESCUE) postfix_condition_with_assignment [postfix_modifier]
 
-private postfix_condition_with_assignment ::= postfix_condition_assignment | expression
+private postfix_condition_with_assignment ::= nested_indexed_assignment | postfix_condition_assignment | expression
 postfix_condition_assignment ::= variable assign_op NLS expression {pin=2
   mixin="de.magynhard.crystal.psi.impl.CrystalConditionAssignmentMixin"
   implements="de.magynhard.crystal.psi.CrystalAssignment"
@@ -964,7 +964,7 @@ next_statement ::= NEXT postfix_modifier
 }
 
 private abrupt_value_list ::= abrupt_value (COMMA NLS abrupt_value)*
-private abrupt_value ::= nested_assignment | expression
+private abrupt_value ::= nested_indexed_assignment | nested_assignment | expression
 nested_assignment ::= variable assign_op NLS (nested_assignment | nested_indexed_assignment | expression) {pin=2
   mixin="de.magynhard.crystal.psi.impl.CrystalNestedAssignmentMixin"
   implements="de.magynhard.crystal.psi.CrystalAssignment"
@@ -1076,7 +1076,7 @@ private multi_assign_indexed_target ::= indexed_assignment_target (LBRACKET inde
 private multi_assign_member_target ::= multi_assign_member_root (DOT multi_assign_member_name)+
 private multi_assign_member_root ::= SELF | variable | CONSTANT
 private multi_assign_member_name ::= IDENTIFIER | CONSTANT | keyword_as_method | macro_interpolation
-private multi_assign_values ::= expression (COMMA expression)*
+private multi_assign_values ::= (nested_indexed_assignment | expression) (COMMA (nested_indexed_assignment | expression))*
 
 constant_assignment ::= CONSTANT ASSIGN NLS expression [postfix_modifier] [heredoc_bodies] {
   pin=2
@@ -1866,12 +1866,12 @@ brace_block ::= LBRACE [PIPE NLS parameter_list NLS PIPE] [block_statement_list]
 // -> do ... end` in gc/boehm.cr); the compiler's parse_fun_literal skips the
 // parameter list and accepts `do` directly (parser.cr:1959-1963). The body
 // stays optional exactly like the parenthesized `do` form.
-proc_literal ::= ARROW LPAREN proc_parameter_trivia parameter_list proc_parameter_trivia RPAREN LBRACE statement_list RBRACE
-               | ARROW LPAREN proc_parameter_trivia parameter_list proc_parameter_trivia RPAREN DO [statement_list] END
-               | ARROW DO [statement_list] END
-               | ARROW LBRACE statement_list RBRACE
+proc_literal ::= ARROW LPAREN proc_parameter_trivia parameter_list proc_parameter_trivia RPAREN [COLON type_reference] LBRACE statement_list RBRACE
+               | ARROW LPAREN proc_parameter_trivia parameter_list proc_parameter_trivia RPAREN [COLON type_reference] DO [statement_list] END
+               | ARROW [COLON type_reference] DO [statement_list] END
+               | ARROW [COLON type_reference] LBRACE statement_list RBRACE
                | ARROW (INSTANCE_VAR | CLASS_VAR) DOT (IDENTIFIER | CONSTANT) [LPAREN type_reference (COMMA type_reference)* RPAREN]
-               | ARROW (IDENTIFIER | CONSTANT) [DOT (IDENTIFIER | CONSTANT)] [LPAREN type_reference (COMMA type_reference)* RPAREN] {pin=1}
+               | ARROW [DOUBLE_COLON] (CONSTANT (DOUBLE_COLON CONSTANT)* | IDENTIFIER | macro_interpolation) [DOT (IDENTIFIER | CONSTANT)] [LPAREN type_reference (COMMA type_reference)* RPAREN] {pin=1}
 
 // Compile-time loops may emit proc parameters between `{% for %}` and
 // `{% end %}` tags. Restrict macro controls to the parenthesized parameter
@@ -1906,7 +1906,7 @@ private literal ::= macro_spliced_literal
 // match); the tight guard keeps `1 {{ x }}` as two tokens.
 private macro_spliced_literal ::= (INTEGER_LITERAL | FLOAT_LITERAL) &<<isTokenTightAfterPreviousToken>> macro_interpolation (IDENTIFIER | CONSTANT | macro_interpolation)*
 
-private interpolation_expression ::= STRING_INTERPOLATION_BEGIN expression [postfix_modifier] STRING_INTERPOLATION_END
+private interpolation_expression ::= STRING_INTERPOLATION_BEGIN (assignment | expression [postfix_modifier]) STRING_INTERPOLATION_END
 
 // Double-quoted string content: plain chunks, escapes, and inlined
 // interpolations. The expression is a PsiLanguageInjectionHost

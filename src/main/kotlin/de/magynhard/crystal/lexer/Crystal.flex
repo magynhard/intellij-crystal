@@ -65,6 +65,9 @@ import com.intellij.psi.TokenType;
     }
     if (pos < 0) return true; // start of file
     char c = zzBuffer.charAt(pos);
+    // Standalone ternary `?` (whitespace before `?`) always opens an expression
+    // where a regex literal is valid (`cond ? /re/ : /other/`).
+    if (c == '?' && (pos == 0 || Character.isWhitespace(zzBuffer.charAt(pos - 1)))) return true;
     if (Character.isLetterOrDigit(c) || c == '_' || c == '?' || c == '!') {
       if (!separatedByWhitespace) return false;
       // Requiring non-whitespace regex content and a closing slash keeps chained
@@ -663,7 +666,6 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   "union"              { return CrystalTypes.UNION; }
   "unless"             { return CrystalTypes.UNLESS; }
   "until"              { return CrystalTypes.UNTIL; }
-  "verbatim"           { return CrystalTypes.VERBATIM; }
   "when"               { return CrystalTypes.WHEN; }
   "while"              { return CrystalTypes.WHILE; }
   "with"               { return CrystalTypes.WITH; }
@@ -1072,6 +1074,13 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
   ">="                 { return CrystalTypes.GTE; }
   "&&"                 { return CrystalTypes.AND_AND; }
   "||"                 { return CrystalTypes.OR_OR; }
+  "+="                 { return CrystalTypes.PLUS_ASSIGN; }
+  "-="                 { return CrystalTypes.MINUS_ASSIGN; }
+  "*="                 { return CrystalTypes.STAR_ASSIGN; }
+  "/="                 { if (isRegexAllowed()) { yypushback(1); pushState(REGEX); return CrystalTypes.REGEX_BEGIN; } return CrystalTypes.SLASH_ASSIGN; }
+  "%="                 { return CrystalTypes.PERCENT_ASSIGN; }
+  "||="                { return CrystalTypes.OR_OR_ASSIGN; }
+  "&&="                { return CrystalTypes.AND_AND_ASSIGN; }
   // Integer division inside interpolations (`"#{number // 10_000}"`):
   // longest-match prefers this over the SLASH below.
   "//"                 { if (isEmptyRegexAllowed()) { yypushback(1); pushState(REGEX); return CrystalTypes.REGEX_BEGIN; } return CrystalTypes.DOUBLE_SLASH; }
@@ -1197,6 +1206,31 @@ SYMBOL = ":" ( {IDENTIFIER} | {CONSTANT} ) "="?
 <PERCENT_LITERAL> {
   "#{"                 { if (percentInterpolation) { depthStack.push(interpolationDepth); interpolationDepth = 1; pushState(INTERPOLATION); return CrystalTypes.STRING_INTERPOLATION_BEGIN; } return percentTokenType; }
   "#"                  { return percentTokenType; }
+  // Regex modifiers (`i`, `m`, `x`) directly after a closing `%r` delimiter (`%r{...}m`).
+  [\)\]\}>|] [imx]+    {
+                          char c = yycharat(0);
+                          if (c == percentCloseChar && percentTokenType == CrystalTypes.REGEX_LITERAL && percentDepth == 1) {
+                            percentDepth = 0;
+                            popState();
+                            return CrystalTypes.PERCENT_LITERAL_END;
+                          }
+                          yypushback(yylength() - 1);
+                          if (c == percentCloseChar) {
+                            percentDepth--;
+                            if (percentDepth == 0) {
+                              popState();
+                              if (percentWordArray) {
+                                return CrystalTypes.PERCENT_WORD_ARRAY_END;
+                              }
+                              if (percentTokenType == CrystalTypes.SYMBOL_LITERAL) {
+                                return CrystalTypes.PERCENT_SYMBOL_END;
+                              }
+                              return CrystalTypes.PERCENT_LITERAL_END;
+                            }
+                            return percentTokenType;
+                          }
+                          return percentTokenType;
+                        }
   // Handle nested opening delimiters (except | which doesn't nest)
   .                    {
                           char c = yycharat(0);
