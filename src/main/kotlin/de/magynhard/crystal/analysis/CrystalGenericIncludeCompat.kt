@@ -52,7 +52,7 @@ internal object CrystalGenericIncludeCompat {
         val sources = CrystalRequireGraphService.getInstance(context.project).effectiveSources(context)
         if (sources.files.isEmpty()) return null
         val visited = mutableSetOf<Pair<String, List<String>>>()
-        return walk(argBase, argArgs, paramBase, paramArgs, context.project, sources, visited, 0)
+        return walk(argBase, argArgs, paramBase, paramArgs, context, context.project, sources, visited, 0)
     }
 
     /**
@@ -84,6 +84,7 @@ internal object CrystalGenericIncludeCompat {
         actualArgs: List<String>,
         paramBase: String,
         paramArgs: List<String>,
+        context: PsiElement,
         project: com.intellij.openapi.project.Project,
         sources: CrystalEffectiveSourceSet,
         visited: MutableSet<Pair<String, List<String>>>,
@@ -109,16 +110,22 @@ internal object CrystalGenericIncludeCompat {
                 val includeArgs = splitGenericArgs(includeText) ?: continue
 
                 // Substitute the include's references to the includer's own type
-                // parameters with the caller's actual arguments (positionally).
+                // parameters with the caller's actual arguments (positionally),
+                // and expand `Union(*T)` used by stdlib `Tuple` (`include Indexable(Union(*T))`).
                 val effectiveArgs = includeArgs.map { includeArg ->
-                    val position = typeParameters.indexOf(includeArg)
-                    if (position >= 0 && position < actualArgs.size) actualArgs[position] else includeArg
+                    if (includeArg == "Union(*T)" && actualArgs.isNotEmpty()) {
+                        actualArgs.joinToString(" | ")
+                    } else {
+                        val position = typeParameters.indexOf(includeArg)
+                        if (position >= 0 && position < actualArgs.size) actualArgs[position] else includeArg
+                    }
                 }
 
                 if (includeBase == paramBase) {
                     if (effectiveArgs.size == paramArgs.size &&
                         effectiveArgs.zip(paramArgs).all { (actual, param) ->
-                            CrystalTypeCompatibility.isCompatible(actual, param)
+                            CrystalTypeCompatibility.isCompatible(actual, param) ||
+                                (depth + 1 <= MAX_DEPTH && includeEdgeCompatible(actual, param, context) == true)
                         }
                     ) {
                         return true
@@ -126,7 +133,7 @@ internal object CrystalGenericIncludeCompat {
                     continue
                 }
 
-                walk(includeBase, effectiveArgs, paramBase, paramArgs, project, sources, visited, depth + 1)
+                walk(includeBase, effectiveArgs, paramBase, paramArgs, context, project, sources, visited, depth + 1)
                     ?.let { return true }
             }
         }
@@ -135,7 +142,7 @@ internal object CrystalGenericIncludeCompat {
 
     private fun typeParameterNames(declaration: PsiElement): List<String> {
         val parameters = PsiTreeUtil.getChildOfType(declaration, CrystalTypeParameters::class.java) ?: return emptyList()
-        val list = parameters.typeReferenceList.map { it.text }
+        val list = parameters.typeReferenceList.map { it.text.trim().removePrefix("*").trim() }
         if (list.isNotEmpty()) return list
         // PSI fallback: some parse shapes expose the parameter list only as text
         // ("(T)" with no typed children), so split the "("...")" text directly.

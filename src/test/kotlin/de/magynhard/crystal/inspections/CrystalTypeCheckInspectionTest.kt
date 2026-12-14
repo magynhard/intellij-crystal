@@ -1599,4 +1599,79 @@ class CrystalTypeCheckInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testReopenedLibAliasesAndUnsuffixedLiteralsWorkAcrossFiles() {
+        myFixture.addFileToProject("lib_types.cr", """
+            lib LibLLVM
+              alias Bool = Int32
+              alias UInt = UInt32
+            end
+        """.trimIndent())
+        myFixture.addFileToProject("lib_core.cr", """
+            require "./lib_types"
+            lib LibLLVM
+              fun set_opt(flag : Bool, count : UInt) : Void
+            end
+        """.trimIndent())
+        myFixture.configureByText("caller.cr", """
+            require "./lib_core"
+            def configure
+              LibLLVM.set_opt(1, 0)
+              LibLLVM.set_opt(<error descr="Type mismatch: expected 'Bool', got 'String'">"bad"</error>, 0)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testNestedGenericIncludeEdgeAcceptsTupleOfArrayForIndexableOfIndexable() {
+        myFixture.configureByText("nested_indexable.cr", """
+            module Indexable(T)
+            end
+            struct Tuple(*T)
+              include Indexable(T)
+            end
+            class Array(T)
+              include Indexable(T)
+            end
+
+            def take(xs : Indexable(Indexable))
+            end
+
+            def take_strings(xs : Indexable(String))
+            end
+
+            def forward(*arrays : Array)
+              take(arrays)
+            end
+
+            def reject(*nums : Int32)
+              take_strings(<error descr="Type mismatch: expected 'Indexable(String)', got 'Tuple(Int32)'">nums</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testBlockReassignedOuterNilVariableNarrowsUnderTruthinessGuard() {
+        myFixture.configureByText("path_memo.cr", """
+            def take_int(n : Int32)
+            end
+
+            def each_part(&)
+              yield 1
+            end
+
+            def walk
+              pos_memo = nil
+              each_part do |n|
+                if pos_memo
+                  take_int(pos_memo)
+                end
+                pos_memo = n
+              end
+              always_nil = nil
+              take_int(<error descr="Type mismatch: expected 'Int32', got 'Nil'">always_nil</error>)
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
 }

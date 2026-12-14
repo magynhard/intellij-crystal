@@ -352,7 +352,13 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
                     val typeText = param.typeText ?: return ExpandedSlotVerdict.SKIPPED
                     val argTypeName = slot.typeName ?: return ExpandedSlotVerdict.SKIPPED
                     return ExpandedSlotVerdict(
-                        accepted = funSlotAccepted(context, argTypeName, typeText, funs),
+                        accepted = funSlotAccepted(
+                            context,
+                            argTypeName,
+                            typeText,
+                            funs,
+                            isUnsuffixedNumericLiteral = false,
+                        ),
                         compared = true,
                         expectedType = typeText,
                     )
@@ -367,7 +373,13 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
                     val typeText = param.typeText ?: return ExpandedSlotVerdict.SKIPPED
                     val argTypeName = slot.typeName ?: return ExpandedSlotVerdict.SKIPPED
                     return ExpandedSlotVerdict(
-                        accepted = funSlotAccepted(context, argTypeName, typeText, funs),
+                        accepted = funSlotAccepted(
+                            context,
+                            argTypeName,
+                            typeText,
+                            funs,
+                            slot.isUnsuffixedNumericLiteral,
+                        ),
                         compared = true,
                         expectedType = typeText,
                     )
@@ -390,12 +402,13 @@ class CrystalTypeCheckInspection : LocalInspectionTool() {
         argTypeName: String,
         typeText: String,
         funs: List<CrystalFunDefinition>,
+        isUnsuffixedNumericLiteral: Boolean = false,
     ): Boolean {
-        val resolvedTypeText = resolveLibFunParameterType(typeText, funs)
+        val resolvedTypeText = resolveLibFunParameterType(typeText, context, funs)
         if (argTypeName == "String" && pointerPointee(resolvedTypeText) != null) {
             return isLibFunImplicitConversion(argTypeName, resolvedTypeText, context, funs)
         }
-        return argumentCompatible(context, argTypeName, resolvedTypeText) ||
+        return argumentCompatible(context, argTypeName, resolvedTypeText, isUnsuffixedNumericLiteral) ||
             isLibFunImplicitConversion(argTypeName, resolvedTypeText, context, funs)
     }
 

@@ -158,6 +158,7 @@ internal fun isLibFunImplicitConversion(
  */
 internal fun resolveLibFunParameterType(
     paramType: String,
+    context: PsiElement,
     funs: List<CrystalFunDefinition>,
     depth: Int = 0,
     visited: MutableSet<String> = mutableSetOf(),
@@ -166,7 +167,7 @@ internal fun resolveLibFunParameterType(
     val clean = paramType.trim()
     val pointee = pointerPointee(clean)
     if (pointee != null) {
-        val resolvedPointee = resolveLibFunParameterType(pointee, funs, depth + 1, visited)
+        val resolvedPointee = resolveLibFunParameterType(pointee, context, funs, depth + 1, visited)
         return if (resolvedPointee == pointee) clean else "$resolvedPointee*"
     }
     val unprefixed = clean.removePrefix("::")
@@ -174,15 +175,88 @@ internal fun resolveLibFunParameterType(
     val qualifier = unprefixed.substringBeforeLast("::", "").takeIf { "::" in unprefixed }
     val simpleName = unprefixed.substringAfterLast("::")
     if (simpleName.isEmpty()) return clean
-    val ownerLibs = funs.mapNotNull { PsiTreeUtil.getParentOfType(it, CrystalLibDefinition::class.java) }.distinct()
-    val localTargets = ownerLibs
-        .filter { qualifier == null || CrystalPsiUtils.libOwnerQualifiedName(it) == qualifier }
-        .flatMap { libLocalAliasTargets(it, simpleName) }
-        .distinct()
-    if (localTargets.size == 1) {
-        return resolveLibFunParameterType(localTargets.single(), funs, depth + 1, visited)
+    if (!clean.startsWith("::")) {
+        val directOwnerLibs = funs.mapNotNull { PsiTreeUtil.getParentOfType(it, CrystalLibDefinition::class.java) }.distinct()
+        val allOwnerLibs = collectReopenedOwnerLibs(directOwnerLibs, context)
+        val localTargets = allOwnerLibs
+            .filter { qualifier == null || CrystalPsiUtils.libOwnerQualifiedName(it) == qualifier }
+            .flatMap { libLocalAliasTargets(it, simpleName) }
+            .distinct()
+        if (localTargets.size == 1) {
+            return resolveLibFunParameterType(localTargets.single(), context, funs, depth + 1, visited)
+        }
+    }
+    val ffiTarget = resolveLibAliasViaFfiOrStdlib(clean, unprefixed, context)
+    if (ffiTarget != null && ffiTarget != clean) {
+        return resolveLibFunParameterType(ffiTarget, context, funs, depth + 1, visited)
     }
     return clean
+}
+
+private fun collectReopenedOwnerLibs(
+    directOwnerLibs: List<CrystalLibDefinition>,
+    context: PsiElement,
+): List<CrystalLibDefinition> {
+    if (directOwnerLibs.isEmpty()) return emptyList()
+    return try {
+        val project = context.project
+        val scope = GlobalSearchScope.allScope(project)
+        val service = CrystalRequireGraphService.getInstance(project)
+        val sources = if (service.isProgramLessInjection(context)) null else service.effectiveSources(context)
+        val result = linkedSetOf<CrystalLibDefinition>()
+        result.addAll(directOwnerLibs)
+        for (lib in directOwnerLibs) {
+            val qualified = CrystalPsiUtils.libOwnerQualifiedName(lib) ?: continue
+            val simpleName = qualified.substringAfterLast("::")
+            for (candidate in CrystalIndexService.findLibs(simpleName, project, scope)) {
+                if (CrystalPsiUtils.libOwnerQualifiedName(candidate) != qualified) continue
+                if (sources == null || sources.files.isEmpty() || sources.contains(candidate)) {
+                    result.add(candidate)
+                }
+            }
+        }
+        result.toList()
+    } catch (_: Throwable) {
+        directOwnerLibs
+    }
+}
+
+private fun resolveLibAliasViaFfiOrStdlib(
+    clean: String,
+    unprefixed: String,
+    context: PsiElement,
+): String? {
+    return try {
+        val project = context.project
+        val service = CrystalRequireGraphService.getInstance(project)
+        if (!service.isProgramLessInjection(context)) {
+            val sources = service.effectiveSources(context).takeIf { it.files.isNotEmpty() }
+            if (sources != null) {
+                val ffiResolved = CrystalFfiTypeResolver.resolve(clean, context, sources)
+                if (!ffiResolved.isNullOrEmpty()) {
+                    val targets = ffiResolved.mapNotNull { element ->
+                        when (element) {
+                            is CrystalTypeAliasLib -> element.typeReference.text.trim()
+                            is CrystalLibTypeAlias -> element.typeReference.text.trim()
+                            is CrystalAliasDefinition -> element.typeReference?.text?.trim()
+                            else -> null
+                        }
+                    }.distinct()
+                    if (targets.size == 1) return targets.single()
+                }
+            }
+        }
+        if (CrystalStdlibResolver.cachedStdlibPath(project) != null) {
+            when (unprefixed) {
+                "LibC::Char" -> return "UInt8"
+                "LibC::Int" -> return "Int32"
+                "LibC::UInt" -> return "UInt32"
+            }
+        }
+        null
+    } catch (_: Throwable) {
+        null
+    }
 }
 
 /** Pointee of `Pointer(T)` / `T*` spellings, or null for anything else. */

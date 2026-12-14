@@ -103,6 +103,7 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
     // other guard covers this path). A nested re-entry is genuinely
     // unknowable, exactly like the existing Unknown-on-cycle verdicts.
     private val resolvingVariables = IdentityHashMap<PsiElement, MutableSet<String>>()
+    private val wideningBlocks = IdentityHashMap<CrystalBlock, MutableSet<String>>()
     private val typeCache = mutableMapOf<String, List<CrystalNamedElement>>()
     private val recordCache = mutableMapOf<String, List<CrystalPsiUtils.RecordDefinition>>()
     private val currentFileRecords by lazy {
@@ -1867,6 +1868,21 @@ internal class CrystalTypeResolutionSession(private val context: PsiElement) {
             }
             val flow = flowStatementList(body, name, incoming)
             return exceptionalIncoming(flow, incoming)
+        }
+        if (container is CrystalBlock && next === container.statementList && incoming is VariableState.Bound) {
+            val active = wideningBlocks.getOrPut(container) { mutableSetOf() }
+            if (active.add(name)) {
+                try {
+                    val observed = mutableListOf<VariableState>(incoming)
+                    flowStatementList(container.statementList, name, incoming, observed)
+                    if (observed.size > 1) {
+                        return mergeStates(observed)
+                    }
+                } finally {
+                    active.remove(name)
+                    if (active.isEmpty()) wideningBlocks.remove(container)
+                }
+            }
         }
         return conditionalBranchIncoming(container, next, name, incoming)
     }
