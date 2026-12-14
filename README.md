@@ -4,7 +4,7 @@
 
 # Crystal Language Plugin for JetBrains IDEs
 
-[![JetBrains Plugin](https://img.shields.io/badge/Plugin-v0.3.4-gray?style=plastic&logo=jetbrains&logoColor=white&labelColor=ec01cd&label=JetBrains%20Plugin)](https://plugins.jetbrains.com/plugin/32180-crystal-language)
+[![JetBrains Plugin](https://img.shields.io/badge/Plugin-v0.3.5-gray?style=plastic&logo=jetbrains&logoColor=white&labelColor=ec01cd&label=JetBrains%20Plugin)](https://plugins.jetbrains.com/plugin/32180-crystal-language)
 [![IntelliJ Platform](https://img.shields.io/badge/Platform-2026.2+-gray?style=plastic&logo=intellijidea&logoColor=white&labelColor=blue&label=IntelliJ%20Platform)](https://plugins.jetbrains.com/docs/intellij/build-number-ranges.html)
 [![Crystal](https://img.shields.io/badge/Crystal-1.x-gray?style=plastic&logo=crystal&logoColor=white&labelColor=black&label=Crystal)](https://crystal-lang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-gray.svg?style=plastic&logo=mit&labelColor=gold)](LICENSE)

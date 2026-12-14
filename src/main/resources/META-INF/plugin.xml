@@ -106,6 +106,14 @@
 ]]></description>
 
     <change-notes><![CDATA[
+<h3>0.3.5</h3>
+<ul>
+  <li><b>Structural editing &amp; hierarchy navigation</b> — editor breadcrumbs (<code>Module › Class › def</code>), semantic Extend/Shrink Selection (<code>Ctrl+W</code>), Surround With (<code>Ctrl+Alt+T</code>), Move Statement Up/Down (<code>Ctrl+Shift+Up/Down</code>), Type Hierarchy (<code>Ctrl+H</code>), override/implement gutter line markers, and Override / Implement Methods (<code>Ctrl+O</code> / <code>Ctrl+I</code>) with typed stub generation.</li>
+  <li><b>Intentions &amp; local quick fixes</b> — <code>Alt+Enter</code> intentions to convert <code>{ ... }</code> ↔ <code>do ... end</code> blocks, postfix ↔ block <code>if</code>/<code>unless</code>, and invert <code>if</code> ↔ <code>unless</code>; Auto-<code>require</code> quick fixes for unresolved indexed names; and single-site <code>Prefix with '_'</code> quick fixes for unused variables (taking precedence over file-wide <code>ameba --fix</code>).</li>
+  <li><b>100% zero-error parsing across 29 Crystal ecosystem projects</b> — audited and fixed all lexer and parser gaps across 13,720 <code>.cr</code> files (including Crystal stdlib, compiler, specs, Noir, PlaceOS, Athena, Marten, Amber, Mint, LavinMQ, Avram, Ameba, Jennifer, Lucky, Shards, Kemal, Clear, Invidious, and more), plus error-tolerant live-editing recovery and safe incremental relexing via <code>RestartableLexer</code>.</li>
+  <li><b>Major performance improvements</b> — stub-only traversal for reopened mega-namespaces (<code>CrystalTypeBodyFlags</code>, stub v28) and per-file cached type-resolution sessions eliminate quadratic hotspots on large files (15×–65× faster).</li>
+  <li><b>Multi-tag ECR, type-checking, narrowing &amp; FFI fixes</b> — coherent multi-tag ECR injection, complete-call overload checking, postfix/ternary/<code>while</code>/negated guard narrowing, class-variable and inherited instance-variable receiver resolution, <code>alignof</code>/<code>instance_alignof</code>/<code>offsetof</code>/<code>select;</code> support, and elimination of all deprecated and scheduled-for-removal IntelliJ Platform API usages.</li>
+</ul>
 <h3>0.3.4</h3>
 <ul>
   <li><b>Plugin icon</b> — the background now fades radially from a wide, bright gold center to a slightly darker gold edge.</li>
