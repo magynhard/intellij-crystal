@@ -158,6 +158,7 @@ class CrystalReference(
         // Private globals are file-local; private members follow their owner
         // across reopenings. Same-file declarations win for determinism.
         if (name.firstOrNull()?.isUpperCase() == true) {
+            resolveEnclosingEnumConstant(session)?.let { return it }
             val constants = CrystalIndexService.findConstants(name, element.project, scope())
                 .filter { isConstantVisible(it, sources, element) }
             if (constants.isNotEmpty()) return deterministicConstant(constants, element)
@@ -178,6 +179,29 @@ class CrystalReference(
         // methods, locals and macro shapes keep their precedence above.
         resolveToAccessorArg(session)?.let { return it }
         return resolveToSyntheticMember(session)
+    }
+
+    private fun resolveEnclosingEnumConstant(session: CrystalTypeResolutionSession): PsiElement? {
+        var current: PsiElement? = element
+        while (current != null) {
+            val enumDef = PsiTreeUtil.getParentOfType(current, CrystalEnumDefinition::class.java) ?: break
+            enumDef.enumBody?.enumConstantList?.firstOrNull {
+                it.node.findChildByType(CrystalTypes.CONSTANT)?.text == name
+            }?.let { return it }
+            val qualifiedName = CrystalPsiUtils.buildQualifiedName(enumDef)
+            if (qualifiedName != null) {
+                val identity = CrystalTypeIdentity(qualifiedName.substringAfterLast("::"), qualifiedName)
+                for (decl in session.findExactTypeDeclarations(identity)) {
+                    if (decl is CrystalEnumDefinition) {
+                        decl.enumBody?.enumConstantList?.firstOrNull {
+                            it.node.findChildByType(CrystalTypes.CONSTANT)?.text == name
+                        }?.let { return it }
+                    }
+                }
+            }
+            current = enumDef
+        }
+        return null
     }
 
     private fun resolveToSyntheticMember(session: CrystalTypeResolutionSession): PsiElement? {

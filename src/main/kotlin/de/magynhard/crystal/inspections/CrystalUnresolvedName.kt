@@ -95,6 +95,7 @@ object CrystalUnresolvedName {
      */
     fun isUnresolvedBareName(name: String, context: PsiElement): UnresolvedKind? {
         if (CrystalMacroContext.isInterpolatedName(context)) return null
+        if (name == "_" && isCaseWhenTupleWildcard(context)) return null
         if (name in MAGIC_CONSTANTS) return null
         if (name in PRELUDE_TOP_LEVEL_METHODS || name in COMPILER_BUILTIN_CALLS) return null
         if (name in CrystalTypeCompletionProvider.OPTIONAL_STDLIB_TYPES &&
@@ -478,6 +479,19 @@ object CrystalUnresolvedName {
         if (!isEnclosingTypeCompleteFor(context, "new")) return null
         if (!visibilityKnown(context)) return null
         return UnresolvedKind.UNKNOWN
+    }
+
+    private fun isCaseWhenTupleWildcard(context: PsiElement): Boolean {
+        val tuple = PsiTreeUtil.getParentOfType(context, CrystalTupleLiteral::class.java) ?: return false
+        val whenClause = PsiTreeUtil.getParentOfType(tuple, CrystalWhenClause::class.java)
+        if (whenClause != null) {
+            return !PsiTreeUtil.isAncestor(whenClause.statementList, tuple, false)
+        }
+        val inClause = PsiTreeUtil.getParentOfType(tuple, CrystalInClause::class.java)
+        if (inClause != null) {
+            return !PsiTreeUtil.isAncestor(inClause.statementList, tuple, false)
+        }
+        return false
     }
 
     private fun isFlagsEnumConstant(name: String, context: PsiElement): Boolean {

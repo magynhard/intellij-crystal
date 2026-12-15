@@ -1807,4 +1807,35 @@ class CrystalUnresolvedNameInspectionTest : BasePlatformTestCase() {
         """.trimIndent())
         myFixture.checkHighlighting()
     }
+
+    fun testCaseWhenTupleWildcardUnderscoreStaysCleanWhileBodyUnderscoreWarns() {
+        myFixture.configureByText("tuple_wildcard.cr", """
+            case {1, "hello"}
+            when {Int32, _}
+              "int"
+            when {_, _}
+              <warning descr="Cannot find '_'">_</warning>
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+    }
+
+    fun testUnqualifiedEnumConstantsInsideEnclosingEnumResolveAndMissingWarns() {
+        myFixture.configureByText("enum_members.cr", """
+            enum Color
+              Red
+              Yellow
+
+              def warm?
+                self == <caret>Red || self == Yellow || self == <warning descr="Cannot find 'Purple'">Purple</warning>
+              end
+            end
+        """.trimIndent())
+        myFixture.checkHighlighting()
+        val ref = myFixture.getReferenceAtCaretPositionWithAssertion()
+        val target = ref.resolve()
+        assertNotNull("Red inside enum Color must resolve to its enum member", target)
+        assertTrue(target is de.magynhard.crystal.psi.CrystalEnumConstant)
+        assertEquals("Red", target!!.text.trim())
+    }
 }

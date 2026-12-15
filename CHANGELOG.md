@@ -2,6 +2,11 @@
 
 All notable changes to the Crystal Language Plugin for JetBrains IDEs will be documented in this file.
 
+## [0.3.6] — 2026-xx-yy
+### Bug Fixes
+
+- **Tuple-pattern `_` wildcards and enclosing `enum` constants** — `CrystalUnresolvedName` now treats `_` inside `case ... when`/`in` tuple patterns (`when {_, _}`) as a built-in wildcard without suppressing unresolved `_` in clause bodies, and `CrystalReference` now resolves unqualified enum member constants (`self == Red`) inside their enclosing `enum` definition (including reopenings) for Go to Definition and unresolved-name checks.
+
 ## [0.3.5] — 2026-12-14
 ### Added
 
