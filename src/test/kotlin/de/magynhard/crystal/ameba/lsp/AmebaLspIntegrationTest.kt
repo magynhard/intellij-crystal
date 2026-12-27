@@ -105,6 +105,10 @@ class AmebaLspIntegrationTest : BasePlatformTestCase() {
         val diag = diagnostic("Style/VerboseBlock", DiagnosticSeverity.Information, "Use short block notation.")
         assertEquals("Use short block notation. [Ameba: Style/VerboseBlock]", support.getMessage(diag))
         assertEquals("Use short block notation. [Ameba: Style/VerboseBlock]", support.getTooltip(diag))
+        assertEquals(
+            "Plain message",
+            support.getMessage(Diagnostic(Range(Position(0, 0), Position(0, 1)), "Plain message", DiagnosticSeverity.Warning, "ameba"))
+        )
         assertEquals(HighlightSeverity.WEAK_WARNING, support.getHighlightSeverity(diag))
         assertEquals(
             HighlightSeverity.WARNING,

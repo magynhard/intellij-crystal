@@ -42,7 +42,11 @@ internal class AmebaLspDiagnosticsSupport(private val project: Project) : LspDia
 
     override fun getMessage(diagnostic: Diagnostic): String {
         val ruleName = extractRuleName(diagnostic)
-        val message = diagnostic.message.orEmpty()
+        // Delegate to the platform superclass rather than calling diagnostic.message
+        // directly: LSP4J 0.x (262) returns String while LSP4J 1.0 (263+) returns
+        // Either<String, MarkupContent>, so a direct invokevirtual causes
+        // NoSuchMethodError across IDE builds.
+        val message = super.getMessage(diagnostic)
         return if (ruleName.isNotEmpty()) "$message [Ameba: $ruleName]" else message
     }
 

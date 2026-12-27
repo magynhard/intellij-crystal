@@ -2,6 +2,11 @@
 
 All notable changes to the Crystal Language Plugin for JetBrains IDEs will be documented in this file.
 
+## [0.3.7] — 2026-12-27
+### Bug Fixes
+
+- **[IntelliJ 2026.3 (`IU-263`) binary compatibility for `ameba-ls` diagnostics](docs/changelog/2026-12-27_0.3.7.md)**
+
 ## [0.3.6] — 2026-12-27
 ### Added
 
