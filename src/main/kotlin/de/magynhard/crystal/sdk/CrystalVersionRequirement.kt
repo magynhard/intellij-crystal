@@ -99,6 +99,12 @@ internal object CrystalVersionRequirement {
     internal fun stripBuildMetadata(version: String): String =
         version.substringBefore('+').ifEmpty { version }
 
+    internal fun compare(left: String, right: String): Int? {
+        val leftParts = parseVersion(left) ?: return null
+        val rightParts = parseVersion(right) ?: return null
+        return compareVersions(leftParts, rightParts)
+    }
+
     private fun parseVersion(text: String): List<VersionPart>? {
         val parts = splitVersion(text.trim())
         if (parts.isEmpty()) return null

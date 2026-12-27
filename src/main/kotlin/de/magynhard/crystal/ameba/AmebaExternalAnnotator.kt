@@ -59,6 +59,7 @@ class AmebaExternalAnnotator : ExternalAnnotator<AmebaExternalAnnotator.Info, Am
         if (!CrystalInspectionScope.isProjectSource(file)) return null
         val virtualFile = file.virtualFile ?: return null
         if (!virtualFile.isInLocalFileSystem || virtualFile.isDirectory) return null
+        if (AmebaLspBridge.isActiveForFile(project, virtualFile)) return null
         val binary = AmebaBinary.resolve(project) ?: return null
         val document = PsiDocumentManager.getInstance(project).getDocument(file)
         val text = document?.text ?: file.text

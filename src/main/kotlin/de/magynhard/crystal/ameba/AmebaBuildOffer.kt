@@ -13,6 +13,9 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.EditorNotificationPanel
 import com.intellij.ui.EditorNotificationProvider
 import de.magynhard.crystal.sdk.AmebaBinary
+import de.magynhard.crystal.sdk.AmebaLsBinary
+import de.magynhard.crystal.sdk.AmebaLsDownload
+import de.magynhard.crystal.sdk.AmebaLsVersion
 import de.magynhard.crystal.sdk.AmebaVersion
 import de.magynhard.crystal.sdk.AmebaNotifications
 import de.magynhard.crystal.sdk.CrystalSettings
@@ -100,6 +103,11 @@ class AmebaBuildBannerProvider : EditorNotificationProvider, DumbAware {
         if (project.isDisposed || AmebaInstall.isDismissed(project)) return false
         val state = CrystalSettings.getInstance(project).state
         if (!state.amebaEnabled || state.amebaPath.isNotBlank()) return false
+        if (state.amebaUseLanguageServer && AmebaLspBridge.isLspPlatformAvailable() && state.amebaConfigPath.isBlank()) {
+            if (state.amebaLsPath.isNotBlank()) return false
+            if (AmebaLsBinary.cachedResolved(project) != null) return false
+            if (AmebaLsDownload.findManagedBinary() != null) return false
+        }
         val basePath = project.basePath ?: return false
         if (java.io.File(basePath, "bin/ameba").let { it.isFile && it.canExecute() }) return false
         return true
@@ -131,9 +139,21 @@ class AmebaBuildStatusActivity : ProjectActivity, DumbAware {
                 notifyWithInstallAction(project)
                 return@executeOnPooledThread
             }
-            when (val problem = AmebaBinary.versionProblem(project)) {
-                null -> {}
-                else -> AmebaNotifications.errorOnce(project, AmebaVersion.warningText(problem))
+            val cliProblem = AmebaBinary.versionProblem(project)
+            if (cliProblem != null) {
+                AmebaNotifications.errorOnce(project, AmebaVersion.warningText(cliProblem))
+                return@executeOnPooledThread
+            }
+            val state = CrystalSettings.getInstance(project).state
+            if (state.amebaUseLanguageServer &&
+                AmebaLspBridge.isLspPlatformAvailable() &&
+                state.amebaConfigPath.isBlank() &&
+                AmebaBinary.resolve(project) == null &&
+                AmebaLsBinary.resolve(project) == null
+            ) {
+                AmebaLsBinary.versionProblem(project)?.let { problem ->
+                    AmebaNotifications.errorOnce(project, AmebaLsVersion.warningText(problem))
+                }
             }
         }
     }

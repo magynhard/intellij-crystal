@@ -4,7 +4,7 @@
 
 # Crystal Language Plugin for JetBrains IDEs
 
-[![JetBrains Plugin](https://img.shields.io/badge/Plugin-v0.3.5-gray?style=plastic&logo=jetbrains&logoColor=white&labelColor=ec01cd&label=JetBrains%20Plugin)](https://plugins.jetbrains.com/plugin/32180-crystal-language)
+[![JetBrains Plugin](https://img.shields.io/badge/Plugin-v0.3.6-gray?style=plastic&logo=jetbrains&logoColor=white&labelColor=ec01cd&label=JetBrains%20Plugin)](https://plugins.jetbrains.com/plugin/32180-crystal-language)
 [![IntelliJ Platform](https://img.shields.io/badge/Platform-2026.2+-gray?style=plastic&logo=intellijidea&logoColor=white&labelColor=blue&label=IntelliJ%20Platform)](https://plugins.jetbrains.com/docs/intellij/build-number-ranges.html)
 [![Crystal](https://img.shields.io/badge/Crystal-1.x-gray?style=plastic&logo=crystal&logoColor=white&labelColor=black&label=Crystal)](https://crystal-lang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-gray.svg?style=plastic&logo=mit&labelColor=gold)](LICENSE)
@@ -76,7 +76,7 @@ Crystal language support for IntelliJ IDEA, RubyMine, WebStorm, and other compat
 - Crystal-specific diagnostics for invalid dynamic `require` contexts and malformed multiline union types
 - Shard dependency support — missing or outdated `shard.yml` dependencies are reported with a one-click `shards install` (balloon, editor banner, and in-file markers); installed shards stay indexed for completion and navigation without inspection noise
 - Auto-`require` quick fix on missing names indexed outside the current require closure (stdlib, project-relative paths, and installed shards), plus local single-site `Prefix with '_'` quick fixes for unused variables with or without Ameba
-- Optional Ameba linting — enable under **Settings | Languages & Frameworks | Crystal | Ameba Linter**; diagnostics stream from the configured `ameba` binary (manual path, project `bin/ameba`, or `PATH`) with single-site local quick fixes where available and `ameba --fix` otherwise, while overlapping built-ins step aside
+- Optional Ameba linting — enable under **Settings | Languages & Frameworks | Crystal | Ameba Linter**; when `ameba-ls` (`>= 0.2.1`) is available (auto-detected from `PATH`, Homebrew, project `bin/ameba-ls`, or via the one-click **Download ameba-ls** button) it streams live diagnostics with single-issue `Fix <Rule>` and `Ignore <Rule>` quick fixes in JetBrains IDEs with LSP support. Otherwise (and for batch *Inspect Code*, custom `--config` files, or `ameba --fix` on save) diagnostics fall back to the `ameba` CLI binary with single-site local quick fixes where available and `ameba --fix` otherwise, while overlapping built-ins step aside
 
 The plugin's type inference supports many common literals, collections, variables, assignments, control-flow expressions, constructors, and call chains. Simple indexed writes retain their RHS value, including conditional and rescued paths. It is intended to provide useful editor feedback, not to replace the Crystal compiler's complete type system.
 

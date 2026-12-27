@@ -52,6 +52,30 @@ object AmebaBinary {
 
     fun resolve(project: Project): Resolved? = resolve(project) { AmebaDetector.detect() }
 
+    /**
+     * Finds the first discoverable Ameba CLI candidate for the settings Detect
+     * action: declared project-local `bin/ameba`, then system `PATH` / known
+     * locations.
+     */
+    fun detectCandidate(project: Project): Pair<String, Source>? =
+        detectCandidate(project) { AmebaDetector.detect() }
+
+    internal fun detectCandidate(
+        project: Project,
+        detectSystem: () -> String?
+    ): Pair<String, Source>? {
+        if (declaresAmeba(project)) {
+            projectBinaryFile(project)?.takeIf { it.canExecuteFile() }?.let {
+                return it.absolutePath to Source.PROJECT
+            }
+        }
+        return try {
+            detectSystem()
+        } catch (_: Exception) {
+            null
+        }?.let { it to Source.SYSTEM }
+    }
+
     internal fun resolve(project: Project, detectSystem: () -> String?): Resolved? {
         val signals = signals(project)
         cached(project)?.takeIf { it.first == signals }?.let { return it.second }

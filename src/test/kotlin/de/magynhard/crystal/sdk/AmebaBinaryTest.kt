@@ -148,6 +148,25 @@ class AmebaBinaryTest : BasePlatformTestCase() {
         assertNull(AmebaBinary.versionProblem(project) { null })
     }
 
+    fun testDetectCandidatePrefersDeclaredProjectBinaryOverSystem() {
+        if (SystemInfo.isWindows) return
+        val system = writeFake(tempBin, "system-ameba", "ameba 1.7.0")
+        writeProjectShard("development_dependencies:\n  ameba:\n    github: crystal-ameba/ameba\n")
+        val local = writeProjectBinary("bin/ameba")
+
+        assertEquals(
+            local.absolutePath to AmebaBinary.Source.PROJECT,
+            AmebaBinary.detectCandidate(project) { system.absolutePath }
+        )
+
+        writeProjectShard("name: app\n")
+        assertEquals(
+            system.absolutePath to AmebaBinary.Source.SYSTEM,
+            AmebaBinary.detectCandidate(project) { system.absolutePath }
+        )
+        assertNull(AmebaBinary.detectCandidate(project) { null })
+    }
+
     fun testProjectBinaryMissingNeedsDeclarationAndBinary() {
         writeProjectShard("development_dependencies:\n  ameba:\n    github: crystal-ameba/ameba\n")
         assertTrue(AmebaBinary.projectBinaryMissing(project))

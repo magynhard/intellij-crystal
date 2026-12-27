@@ -1,5 +1,6 @@
 package de.magynhard.crystal.ameba
 
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.notification.NotificationAction
@@ -34,18 +35,31 @@ object AmebaBuild {
 
     data class BuildPlan(val executable: String, val args: List<String>)
 
-    fun runBuild(project: Project) {
-        if (project.isDisposed) return
+    fun runBuild(project: Project, onComplete: ((Boolean) -> Unit)? = null) {
+        if (project.isDisposed) {
+            onComplete?.invoke(false)
+            return
+        }
         val running = synchronized(RUNNING_KEY) {
             project.getUserData(RUNNING_KEY) ?: AtomicBoolean(false).also { project.putUserData(RUNNING_KEY, it) }
         }
         if (!running.compareAndSet(false, true)) return
         object : Task.Backgroundable(project, "Building Ameba", true) {
             override fun run(indicator: ProgressIndicator) {
+                var succeeded = false
                 try {
-                    runBuildCommand(project, indicator)
+                    succeeded = runBuildCommand(project, indicator)
                 } finally {
                     running.set(false)
+                    val finalSuccess = succeeded
+                    ApplicationManager.getApplication().invokeLater {
+                        if (!project.isDisposed) {
+                            if (finalSuccess) {
+                                DaemonCodeAnalyzer.getInstance(project).restart("Ameba built")
+                            }
+                            onComplete?.invoke(finalSuccess)
+                        }
+                    }
                 }
             }
         }.queue()
@@ -125,11 +139,11 @@ object AmebaBuild {
         }
     }
 
-    private fun runBuildCommand(project: Project, indicator: ProgressIndicator) {
+    private fun runBuildCommand(project: Project, indicator: ProgressIndicator): Boolean {
         val basePath = project.basePath
         if (basePath == null) {
             AmebaNotifications.error(project, "Cannot build Ameba", "Project has no base path.")
-            return
+            return false
         }
         val shardYml = try {
             File(basePath, "shard.yml").takeIf { it.isFile }?.readText()
@@ -147,7 +161,7 @@ object AmebaBuild {
                 "Cannot build Ameba",
                 "Neither 'shards' nor the Crystal compiler is available, or 'lib/ameba' is not installed."
             )
-            return
+            return false
         }
         val commandLine = GeneralCommandLine(listOf(plan.executable) + plan.args)
             .withCharset(StandardCharsets.UTF_8)
@@ -157,18 +171,20 @@ object AmebaBuild {
         // Creating it here covers both build plans on every shards version.
         if (!ensureBinDir(basePath)) {
             AmebaNotifications.error(project, "Cannot build Ameba", "Could not create the 'bin' directory.")
-            return
+            return false
         }
         val result = try {
             CapturingProcessHandler(commandLine).runProcessWithProgressIndicator(indicator)
         } catch (_: Exception) {
             AmebaNotifications.error(project, "Cannot build Ameba", "Failed to start '${plan.executable}'.")
-            return
+            return false
         }
+        val succeeded = result.exitCode == 0
         ApplicationManager.getApplication().invokeLater {
+            if (project.isDisposed) return@invokeLater
             VfsUtil.markDirtyAndRefresh(false, true, true, File(basePath))
             AmebaBinary.clearCache(project)
-            if (result.exitCode == 0) {
+            if (succeeded) {
                 AmebaNotifications.info(project, "Ameba built", "bin/ameba is ready for linting.")
             } else {
                 val output = (result.stderr + result.stdout).trim().take(2000)
@@ -191,6 +207,7 @@ object AmebaBuild {
                 }
             }
         }
+        return succeeded
     }
 
     private val RUNNING_KEY = Key.create<AtomicBoolean>("crystal.ameba.build.running")

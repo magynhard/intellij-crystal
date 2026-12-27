@@ -66,9 +66,12 @@ internal fun findSingleQuoteFix(text: String, offset: Int): QuoteFix? {
  * Ameba versions (`Lint/Syntax` or bare `Syntax`); the quote anchor makes
  * it precise.
  */
-internal fun shouldOfferQuoteFix(issue: AmebaIssue, firstChar: Char?): Boolean {
+internal fun shouldOfferQuoteFix(issue: AmebaIssue, firstChar: Char?): Boolean =
+    shouldOfferQuoteFix(issue.ruleName, firstChar)
+
+internal fun shouldOfferQuoteFix(ruleName: String, firstChar: Char?): Boolean {
     if (firstChar != '\'') return false
-    return issue.ruleName.substringAfterLast('/').equals("Syntax", ignoreCase = true)
+    return ruleName.substringAfterLast('/').equals("Syntax", ignoreCase = true)
 }
 
 /**

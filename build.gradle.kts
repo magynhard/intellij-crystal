@@ -30,6 +30,7 @@ dependencies {
     intellijPlatform {
         intellijIdea("262.10315.19")
         bundledModule("intellij.platform.dap")
+        bundledModule("intellij.platform.lsp")
         bundledModule("intellij.platform.smRunner")
         bundledModule("intellij.platform.testRunner")
         bundledModule("intellij.platform.structureView")

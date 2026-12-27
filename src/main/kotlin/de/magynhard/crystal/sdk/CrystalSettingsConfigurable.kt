@@ -16,7 +16,12 @@ import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
+import de.magynhard.crystal.ameba.AmebaBuild
+import de.magynhard.crystal.ameba.AmebaInstall
+import de.magynhard.crystal.ameba.AmebaLspBridge
+import de.magynhard.crystal.ameba.AmebaLspEligibility
 import de.magynhard.crystal.analysis.CrystalRequireGraphService
+import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JLabel
 
@@ -39,7 +44,11 @@ class CrystalSettingsConfigurable private constructor(
     // only some fields injected and must never see uninitialized access.
     // createComponent() replaces these with the live widgets.
     private var amebaEnabledBox: JBCheckBox = JBCheckBox("Enable Ameba linting")
+    private var amebaUseLanguageServerBox: JBCheckBox = JBCheckBox("Use ameba-ls language server when available")
+    private var amebaLsPathField: TextFieldWithBrowseButton = TextFieldWithBrowseButton()
+    private var amebaLsVersionLabel: JLabel = JBLabel("")
     private var amebaPathField: TextFieldWithBrowseButton = TextFieldWithBrowseButton()
+    private var amebaProjectActionButton: JButton = JButton("Add as dev-dependency")
     private var amebaVersionLabel: JLabel = JBLabel("")
     private var amebaConfigField: TextFieldWithBrowseButton = TextFieldWithBrowseButton()
     private var amebaFixOnSaveBox: JBCheckBox = JBCheckBox("Run ameba --fix on save")
@@ -57,7 +66,30 @@ class CrystalSettingsConfigurable private constructor(
             )
         )
         amebaEnabledBox = JBCheckBox("Enable Ameba linting")
+        amebaUseLanguageServerBox = JBCheckBox("Use ameba-ls language server when available")
+        amebaLsPathField = TextFieldWithBrowseButton()
+        amebaLsPathField.addBrowseFolderListener(
+            TextBrowseFolderListener(
+                FileChooserDescriptorFactory.singleFile()
+                    .withTitle("Select ameba-ls Executable")
+                    .withDescription("Path to the ameba-ls language server executable"),
+                project
+            )
+        )
         amebaPathField = TextFieldWithBrowseButton()
+        amebaProjectActionButton = JButton("Add as dev-dependency").apply {
+            addActionListener {
+                if (!AmebaBinary.declaresAmeba(project)) {
+                    AmebaInstall.installAsDevDependency(project) { ok ->
+                        if (ok) refreshAmebaCliStatus()
+                    }
+                } else if (AmebaBinary.projectBinaryMissing(project)) {
+                    AmebaBuild.runBuild(project) { ok ->
+                        if (ok) refreshAmebaCliStatus()
+                    }
+                }
+            }
+        }
         amebaPathField.addBrowseFolderListener(
             TextBrowseFolderListener(
                 FileChooserDescriptorFactory.singleFile()
@@ -117,19 +149,65 @@ class CrystalSettingsConfigurable private constructor(
                 row {
                     cell(amebaEnabledBox)
                 }
+                row {
+                    cell(amebaUseLanguageServerBox)
+                }
+                row("ameba-ls path:") {
+                    cell(amebaLsPathField).align(AlignX.FILL)
+                }
+                row("") {
+                    button("Detect") {
+                        val detected = AmebaLsBinary.detectCandidate(project)
+                        if (detected != null) {
+                            amebaLsPathField.text = detected.first
+                            updateAmebaLsVersionPreview(detected.first, detected.second)
+                        } else {
+                            amebaLsVersionLabel.text = "ameba-ls not found"
+                        }
+                    }
+                    button("Download ameba-ls") {
+                        AmebaLsDownload.downloadAsync(project) { path ->
+                            if (path != null) {
+                                if (amebaLsPathField.text.isNotBlank() &&
+                                    AmebaLsDownload.isInsideManagedRoot(amebaLsPathField.text)
+                                ) {
+                                    amebaLsPathField.text = path
+                                }
+                                val state = CrystalSettings.getInstance(project).state
+                                if (state.amebaLsPath.isNotBlank() &&
+                                    AmebaLsDownload.isInsideManagedRoot(state.amebaLsPath)
+                                ) {
+                                    state.amebaLsPath = path
+                                    AmebaLsBinary.clearCache(project)
+                                    AmebaLspBridge.restartIfNeeded(project)
+                                }
+                                updateAmebaLsStatus()
+        updateAmebaProjectActionButton()
+                            }
+                        }
+                    }
+                    cell(amebaLsVersionLabel)
+                }
+                row {
+                    comment(
+                        "Leave empty to auto-detect from PATH, Homebrew, or a downloaded binary. " +
+                            "Provides single-issue quick fixes and ignore directives (requires >= ${AmebaLsVersion.MINIMUM})."
+                    )
+                }
                 row("Ameba path:") {
                     cell(amebaPathField).align(AlignX.FILL)
                 }
                 row("") {
                     button("Detect") {
-                        val detected = AmebaDetector.detect()
+                        val detected = AmebaBinary.detectCandidate(project)
                         if (detected != null) {
-                            amebaPathField.text = detected
-                            updateAmebaVersion(detected)
+                            amebaPathField.text = detected.first
+                            updateAmebaVersion(detected.first)
                         } else {
                             amebaVersionLabel.text = "Ameba not found"
                         }
                     }
+                    cell(amebaProjectActionButton)
                     cell(amebaVersionLabel)
                 }
                 row {
@@ -139,7 +217,10 @@ class CrystalSettingsConfigurable private constructor(
                     cell(amebaConfigField).align(AlignX.FILL)
                 }
                 row {
-                    comment("Leave empty to use the nearest .ameba.yml above the linted file.")
+                    comment(
+                        "Leave empty to use the nearest .ameba.yml above the linted file. " +
+                            "A custom config file uses the ameba CLI instead of ameba-ls."
+                    )
                 }
                 row {
                     cell(amebaFixOnSaveBox)
@@ -155,8 +236,13 @@ class CrystalSettingsConfigurable private constructor(
             updateVersion(settings.getEffectiveCrystalPath())
             updateStdlibStatus()
             amebaEnabledBox.isSelected = settings.state.amebaEnabled
+            amebaUseLanguageServerBox.isSelected = settings.state.amebaUseLanguageServer
+            amebaLsPathField.text = settings.state.amebaLsPath
+            updateAmebaLsStatus()
+        updateAmebaProjectActionButton()
             amebaPathField.text = settings.state.amebaPath
             updateAmebaVersion(AmebaBinary.resolve(project)?.path ?: settings.state.amebaPath)
+            updateAmebaProjectActionButton()
             amebaConfigField.text = settings.state.amebaConfigPath
             amebaFixOnSaveBox.isSelected = settings.state.amebaFixOnSave
         }
@@ -166,6 +252,8 @@ class CrystalSettingsConfigurable private constructor(
         val settings = CrystalSettings.getInstance(project)
         return crystalPathField.text != settings.state.crystalPath ||
             amebaEnabledBox.isSelected != settings.state.amebaEnabled ||
+            amebaUseLanguageServerBox.isSelected != settings.state.amebaUseLanguageServer ||
+            amebaLsPathField.text != settings.state.amebaLsPath ||
             amebaPathField.text != settings.state.amebaPath ||
             amebaConfigField.text != settings.state.amebaConfigPath ||
             amebaFixOnSaveBox.isSelected != settings.state.amebaFixOnSave
@@ -174,23 +262,31 @@ class CrystalSettingsConfigurable private constructor(
     override fun apply() {
         val settings = CrystalSettings.getInstance(project)
         val amebaChanged = amebaEnabledBox.isSelected != settings.state.amebaEnabled ||
+            amebaUseLanguageServerBox.isSelected != settings.state.amebaUseLanguageServer ||
+            amebaLsPathField.text != settings.state.amebaLsPath ||
             amebaPathField.text != settings.state.amebaPath ||
             amebaConfigField.text != settings.state.amebaConfigPath ||
             amebaFixOnSaveBox.isSelected != settings.state.amebaFixOnSave
         val oldRoots = resolveStdlibRoots()
         settings.state.crystalPath = crystalPathField.text
         settings.state.amebaEnabled = amebaEnabledBox.isSelected
+        settings.state.amebaUseLanguageServer = amebaUseLanguageServerBox.isSelected
+        settings.state.amebaLsPath = amebaLsPathField.text
         settings.state.amebaPath = amebaPathField.text
         settings.state.amebaConfigPath = amebaConfigField.text
         settings.state.amebaFixOnSave = amebaFixOnSaveBox.isSelected
         AmebaBinary.clearCache(project)
+        AmebaLsBinary.clearCache(project)
         AmebaNotifications.reset(project)
         if (amebaChanged) {
+            AmebaLspBridge.restartIfNeeded(project)
             // Re-run highlighting so Ameba diagnostics appear or disappear
             // without waiting for the next keystroke; stdlib roots are
             // untouched by Ameba settings.
             DaemonCodeAnalyzer.getInstance(project).restart("Crystal Ameba settings changed")
         }
+        updateAmebaLsStatus()
+        updateAmebaProjectActionButton()
         // Invalidate any cached stdlib path so the next call re-runs
         // `crystal env CRYSTAL_PATH` against the newly configured SDK.
         CrystalStdlibResolver.clearCachedStdlibPath(project)
@@ -213,10 +309,88 @@ class CrystalSettingsConfigurable private constructor(
         updateVersion(settings.getEffectiveCrystalPath())
         updateStdlibStatus()
         amebaEnabledBox.isSelected = settings.state.amebaEnabled
+        amebaUseLanguageServerBox.isSelected = settings.state.amebaUseLanguageServer
+        amebaLsPathField.text = settings.state.amebaLsPath
+        updateAmebaLsStatus()
+        updateAmebaProjectActionButton()
         amebaPathField.text = settings.state.amebaPath
         updateAmebaVersion(AmebaBinary.resolve(project)?.path ?: settings.state.amebaPath)
+        updateAmebaProjectActionButton()
         amebaConfigField.text = settings.state.amebaConfigPath
         amebaFixOnSaveBox.isSelected = settings.state.amebaFixOnSave
+    }
+
+    private fun refreshAmebaCliStatus() {
+        updateAmebaVersion(AmebaBinary.resolve(project)?.path ?: amebaPathField.text)
+        updateAmebaProjectActionButton()
+    }
+
+    private fun updateAmebaProjectActionButton() {
+        if (!AmebaInstall.hasShardYml(project)) {
+            amebaProjectActionButton.text = "Add as dev-dependency"
+            amebaProjectActionButton.isEnabled = false
+            amebaProjectActionButton.toolTipText = "Requires a shard.yml in the project root."
+            return
+        }
+        if (!AmebaBinary.declaresAmeba(project)) {
+            amebaProjectActionButton.text = "Add as dev-dependency"
+            amebaProjectActionButton.isEnabled = true
+            amebaProjectActionButton.toolTipText = "Add Ameba to shard.yml, run shards install, and build bin/ameba."
+            return
+        }
+        if (AmebaBinary.projectBinaryMissing(project)) {
+            amebaProjectActionButton.text = "Build bin/ameba"
+            amebaProjectActionButton.isEnabled = true
+            amebaProjectActionButton.toolTipText = "Build the declared Ameba dependency into bin/ameba."
+            return
+        }
+        amebaProjectActionButton.text = "Add as dev-dependency"
+        amebaProjectActionButton.isEnabled = false
+        amebaProjectActionButton.toolTipText = "Ameba is already declared in shard.yml and built at bin/ameba."
+    }
+
+    private fun updateAmebaLsVersionPreview(path: String, source: AmebaLsBinary.Source? = null) {
+        if (path.isBlank()) {
+            amebaLsVersionLabel.text = "Not configured"
+            return
+        }
+        val raw = AmebaLsDetector.validate(path)
+        if (raw == null) {
+            amebaLsVersionLabel.text = "Not detected"
+            return
+        }
+        val warning = AmebaLsVersion.warningForRawVersion(path, raw)
+        val suffix = if (source == AmebaLsBinary.Source.MANAGED) "downloaded" else "detected"
+        amebaLsVersionLabel.text = warning
+            ?: "$raw ($suffix — click Apply to activate)"
+    }
+
+    private fun updateAmebaLsStatus() {
+        val state = CrystalSettings.getInstance(project).state
+        val resolved = AmebaLsBinary.resolve(project)
+        if (resolved != null) {
+            val reason = AmebaLspEligibility.fallbackReason(project)
+            val status = when (reason) {
+                AmebaLspEligibility.FallbackReason.DISABLED_IN_SETTINGS -> "inactive — disabled"
+                AmebaLspEligibility.FallbackReason.LSP_UNAVAILABLE -> "inactive — LSP module unavailable"
+                AmebaLspEligibility.FallbackReason.CUSTOM_CONFIG_SET -> "inactive — custom config uses CLI"
+                AmebaLspEligibility.FallbackReason.EXPLICIT_CLI_PATH -> "inactive — explicit Ameba CLI path set"
+                AmebaLspEligibility.FallbackReason.NO_BINARY, null -> "active"
+            }
+            val origin = if (resolved.source == AmebaLsBinary.Source.MANAGED) "downloaded, " else ""
+            amebaLsVersionLabel.text = "${resolved.version} ($origin$status)"
+            return
+        }
+        val problem = AmebaLsBinary.versionProblem(project)
+        if (problem != null) {
+            amebaLsVersionLabel.text = AmebaLsVersion.warningText(problem)
+            return
+        }
+        amebaLsVersionLabel.text = if (state.amebaLsPath.isNotBlank()) {
+            "Not detected"
+        } else {
+            "Not found — using CLI fallback"
+        }
     }
 
     private fun updateAmebaVersion(path: String) {

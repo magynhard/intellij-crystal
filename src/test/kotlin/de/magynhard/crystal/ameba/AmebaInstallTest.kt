@@ -7,21 +7,30 @@ import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import de.magynhard.crystal.sdk.AmebaBinary
 import de.magynhard.crystal.sdk.AmebaDetector
+import de.magynhard.crystal.sdk.AmebaLsBinary
 import de.magynhard.crystal.sdk.CrystalSettings
+import java.io.File
 
 class AmebaInstallTest : BasePlatformTestCase() {
 
     private var savedEnabled = false
     private var savedPath = ""
+    private var savedLsPath = ""
+    private var savedUseLs = true
 
     override fun setUp() {
         super.setUp()
         val state = CrystalSettings.getInstance(project).state
         savedEnabled = state.amebaEnabled
         savedPath = state.amebaPath
+        savedLsPath = state.amebaLsPath
+        savedUseLs = state.amebaUseLanguageServer
         state.amebaEnabled = false
         state.amebaPath = ""
+        state.amebaLsPath = ""
+        state.amebaUseLanguageServer = true
         AmebaBinary.clearCache(project)
+        AmebaLsBinary.clearCache(project)
         PropertiesComponent.getInstance(project).unsetValue("crystal.ameba.install.dismissed")
     }
 
@@ -30,7 +39,10 @@ class AmebaInstallTest : BasePlatformTestCase() {
             val state = CrystalSettings.getInstance(project).state
             state.amebaEnabled = savedEnabled
             state.amebaPath = savedPath
+            state.amebaLsPath = savedLsPath
+            state.amebaUseLanguageServer = savedUseLs
             AmebaBinary.clearCache(project)
+            AmebaLsBinary.clearCache(project)
             PropertiesComponent.getInstance(project).unsetValue("crystal.ameba.install.dismissed")
             deleteProjectFile("shard.yml")
         } finally {
@@ -81,12 +93,55 @@ class AmebaInstallTest : BasePlatformTestCase() {
     }
 
     fun testShouldOfferInstallWhenEnabledAndNothingResolves() {
-        // Hermeticity: a real ameba on PATH would resolve and rightfully
-        // suppress the offer.
-        if (AmebaDetector.detect() != null) return
+        // Hermeticity: a real ameba or ameba-ls on PATH would resolve and
+        // rightfully suppress the offer.
+        if (AmebaDetector.detect() != null || AmebaLsBinary.resolve(project) != null) return
         writeProjectFile("shard.yml", "name: app\n")
         CrystalSettings.getInstance(project).state.amebaEnabled = true
         AmebaBinary.clearCache(project)
+        AmebaLsBinary.clearCache(project)
+        assertTrue(AmebaInstall.shouldOfferInstall(project))
+    }
+
+    fun testShouldNotOfferWhenAmebaLsResolves() {
+        if (com.intellij.openapi.util.SystemInfo.isWindows) return
+        val temp = File(System.getProperty("java.io.tmpdir"), "ameba-install-ls-${System.nanoTime()}").apply {
+            assertTrue(mkdirs())
+            deleteOnExit()
+        }
+        val fakeLs = File(temp, "ameba-ls").apply {
+            writeText("#!/bin/sh\nif [ \"\$1\" = \"--help\" ]; then echo \"Language server for Ameba\"; else echo \"0.2.1\"; fi\nexit 0\n")
+            assertTrue(setExecutable(true))
+            deleteOnExit()
+        }
+        writeProjectFile("shard.yml", "name: app\n")
+        val state = CrystalSettings.getInstance(project).state
+        state.amebaEnabled = true
+        state.amebaLsPath = fakeLs.absolutePath
+        AmebaBinary.clearCache(project)
+        AmebaLsBinary.clearCache(project)
+        assertFalse(AmebaInstall.shouldOfferInstall(project))
+    }
+
+    fun testAmebaLsDoesNotSuppressInstallOfferWhenLspDisabled() {
+        if (com.intellij.openapi.util.SystemInfo.isWindows) return
+        if (AmebaDetector.detect() != null) return
+        val temp = File(System.getProperty("java.io.tmpdir"), "ameba-install-ls-off-${System.nanoTime()}").apply {
+            assertTrue(mkdirs())
+            deleteOnExit()
+        }
+        val fakeLs = File(temp, "ameba-ls").apply {
+            writeText("#!/bin/sh\nif [ \"\$1\" = \"--help\" ]; then echo \"Language server for Ameba\"; else echo \"0.2.1\"; fi\nexit 0\n")
+            assertTrue(setExecutable(true))
+            deleteOnExit()
+        }
+        writeProjectFile("shard.yml", "name: app\n")
+        val state = CrystalSettings.getInstance(project).state
+        state.amebaEnabled = true
+        state.amebaUseLanguageServer = false
+        state.amebaLsPath = fakeLs.absolutePath
+        AmebaBinary.clearCache(project)
+        AmebaLsBinary.clearCache(project)
         assertTrue(AmebaInstall.shouldOfferInstall(project))
     }
 
@@ -104,7 +159,7 @@ class AmebaInstallTest : BasePlatformTestCase() {
     }
 
     fun testDismissSuppressesOffer() {
-        if (AmebaDetector.detect() != null) return
+        if (AmebaDetector.detect() != null || AmebaLsBinary.resolve(project) != null) return
         writeProjectFile("shard.yml", "name: app\n")
         CrystalSettings.getInstance(project).state.amebaEnabled = true
         AmebaBinary.clearCache(project)

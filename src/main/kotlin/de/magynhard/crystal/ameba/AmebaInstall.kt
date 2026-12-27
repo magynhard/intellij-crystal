@@ -1,5 +1,6 @@
 package de.magynhard.crystal.ameba
 
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.ide.BrowserUtil
@@ -17,6 +18,7 @@ import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import de.magynhard.crystal.sdk.AmebaBinary
+import de.magynhard.crystal.sdk.AmebaLsBinary
 import de.magynhard.crystal.sdk.AmebaNotifications
 import de.magynhard.crystal.sdk.CrystalProjectDetector
 import de.magynhard.crystal.sdk.CrystalSettings
@@ -72,6 +74,10 @@ object AmebaInstall {
         if (state.amebaPath.isNotBlank()) return false
         if (AmebaBinary.resolve(project) != null) return false
         if (AmebaBinary.versionProblem(project) != null) return false
+        if (state.amebaUseLanguageServer && AmebaLspBridge.isLspPlatformAvailable() && state.amebaConfigPath.isBlank()) {
+            if (AmebaLsBinary.resolve(project) != null) return false
+            if (AmebaLsBinary.versionProblem(project) != null) return false
+        }
         return try {
             com.intellij.openapi.application.ReadAction.computeBlocking<Boolean, RuntimeException> {
                 CrystalProjectDetector.isCrystalProject(project)
@@ -171,33 +177,47 @@ object AmebaInstall {
         return false
     }
 
-    fun installAsDevDependency(project: Project) {
-        if (project.isDisposed) return
+    fun installAsDevDependency(project: Project, onComplete: ((Boolean) -> Unit)? = null) {
+        if (project.isDisposed) {
+            onComplete?.invoke(false)
+            return
+        }
         val running = synchronized(RUNNING_KEY) {
             project.getUserData(RUNNING_KEY) ?: AtomicBoolean(false).also { project.putUserData(RUNNING_KEY, it) }
         }
         if (!running.compareAndSet(false, true)) return
         object : Task.Backgroundable(project, "Installing Ameba as dev-dependency", true) {
             override fun run(indicator: ProgressIndicator) {
+                var succeeded = false
                 try {
-                    runInstallChain(project, indicator)
+                    succeeded = runInstallChain(project, indicator)
                 } finally {
                     running.set(false)
+                    val finalSuccess = succeeded
+                    ApplicationManager.getApplication().invokeLater {
+                        if (!project.isDisposed) {
+                            if (finalSuccess) {
+                                AmebaBinary.clearCache(project)
+                                DaemonCodeAnalyzer.getInstance(project).restart("Ameba installed")
+                            }
+                            onComplete?.invoke(finalSuccess)
+                        }
+                    }
                 }
             }
         }.queue()
     }
 
-    private fun runInstallChain(project: Project, indicator: ProgressIndicator) {
+    private fun runInstallChain(project: Project, indicator: ProgressIndicator): Boolean {
         val basePath = project.basePath
         if (basePath == null) {
             AmebaNotifications.error(project, "Cannot install Ameba", "Project has no base path.")
-            return
+            return false
         }
         indicator.text = "Updating shard.yml"
-        if (!ensureManifestEntries(project, basePath)) return
+        if (!ensureManifestEntries(project, basePath)) return false
         indicator.text = "Running shards install"
-        if (!runShards(project, basePath, listOf("install"), indicator)) return
+        if (!runShards(project, basePath, listOf("install"), indicator)) return false
         indicator.text = "Building bin/ameba"
         val shards = CrystalShardsInstall.shardsExecutable(project)?.absolutePath
         val crystal = CrystalSettings.getInstance(project).getEffectiveCrystalPath()
@@ -213,13 +233,19 @@ object AmebaInstall {
             AmebaNotifications.error(
                 project, "Cannot build Ameba", "No toolchain available after install."
             )
-            return
+            return false
         }
-        if (!runShardsLike(project, basePath, plan.executable, plan.args, indicator)) return
+        if (!AmebaBuild.ensureBinDir(basePath)) {
+            AmebaNotifications.error(project, "Cannot build Ameba", "Could not create the 'bin' directory.")
+            return false
+        }
+        if (!runShardsLike(project, basePath, plan.executable, plan.args, indicator)) return false
         ApplicationManager.getApplication().invokeLater {
-            AmebaBinary.clearCache(project)
-            AmebaNotifications.info(project, "Ameba installed", "bin/ameba is ready for linting.")
+            if (!project.isDisposed) {
+                AmebaNotifications.info(project, "Ameba installed", "bin/ameba is ready for linting.")
+            }
         }
+        return true
     }
 
     private fun ensureManifestEntries(project: Project, basePath: String): Boolean {

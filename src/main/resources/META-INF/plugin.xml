@@ -106,6 +106,12 @@
 ]]></description>
 
     <change-notes><![CDATA[
+<h3>0.3.6</h3>
+<ul>
+  <li><b>Optional <code>ameba-ls</code> language server integration</b> — integrates <code>ameba-ls</code> (&gt;= 0.2.1) via IntelliJ Platform's native LSP API (<code>com.intellij.modules.lsp</code>) for live diagnostics and single-issue <code>Fix &lt;Rule&gt;</code> / <code>Ignore &lt;Rule&gt;</code> quick fixes on <code>.cr</code> files, with automatic fallback to the <code>ameba</code> CLI, safe <code>.ecr</code> quick-fix filtering, and preserved local <code>Lint/Syntax</code> quick fixes.</li>
+  <li><b>One-click <code>ameba-ls</code> download &amp; Ameba Settings UX</b> — added an explicit <b>Download ameba-ls</b> button (with SHA-256 verification and binary validation), an <b>Add as dev-dependency</b> / <b>Build bin/ameba</b> button for project manifests, and improved <b>Detect</b> actions that also find project-local <code>bin/ameba*</code> and downloaded binaries.</li>
+  <li><b>Tuple-pattern <code>_</code> wildcards &amp; enclosing <code>enum</code> constants</b> — <code>CrystalUnresolvedName</code> recognizes <code>_</code> inside <code>case ... when</code>/<code>in</code> tuple patterns, and <code>CrystalReference</code> resolves unqualified enum member constants inside their enclosing <code>enum</code>.</li>
+</ul>
 <h3>0.3.5</h3>
 <ul>
   <li><b>Structural editing &amp; hierarchy navigation</b> — editor breadcrumbs (<code>Module › Class › def</code>), semantic Extend/Shrink Selection (<code>Ctrl+W</code>), Surround With (<code>Ctrl+Alt+T</code>), Move Statement Up/Down (<code>Ctrl+Shift+Up/Down</code>), Type Hierarchy (<code>Ctrl+H</code>), override/implement gutter line markers, and Override / Implement Methods (<code>Ctrl+O</code> / <code>Ctrl+I</code>) with typed stub generation.</li>
@@ -292,6 +298,7 @@
 
     <depends>com.intellij.modules.platform</depends>
     <depends>HtmlTools</depends>
+    <depends optional="true" config-file="crystal-ameba-lsp.xml">com.intellij.modules.lsp</depends>
 
     <incompatible-with>net.kenro.ji.jin.intellij.crystal-2</incompatible-with>
 
@@ -303,6 +310,12 @@
         <module name="intellij.platform.structureView"/>
         <module name="intellij.platform.langInjection"/>
     </dependencies>
+
+    <extensionPoints>
+        <extensionPoint qualifiedName="de.magynhard.crystal.amebaLspBridge"
+                        interface="de.magynhard.crystal.ameba.AmebaLspBridge"
+                        dynamic="true"/>
+    </extensionPoints>
 
     <extensions defaultExtensionNs="com.intellij">
         <workspaceModel.fileIndexContributor

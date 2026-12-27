@@ -12,7 +12,9 @@ class CrystalSettings : PersistentStateComponent<CrystalSettings.State> {
         var amebaPath: String = "",
         var amebaEnabled: Boolean = true,
         var amebaConfigPath: String = "",
-        var amebaFixOnSave: Boolean = false
+        var amebaFixOnSave: Boolean = false,
+        var amebaUseLanguageServer: Boolean = true,
+        var amebaLsPath: String = ""
     )
 
     private var myState = State()

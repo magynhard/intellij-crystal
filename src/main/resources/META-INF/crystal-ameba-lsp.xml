@@ -1,0 +1,10 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij.platform.lsp">
+        <integrationProvider
+                implementation="de.magynhard.crystal.ameba.lsp.AmebaLspIntegrationProvider"/>
+    </extensions>
+    <extensions defaultExtensionNs="de.magynhard.crystal">
+        <amebaLspBridge
+                implementation="de.magynhard.crystal.ameba.lsp.AmebaLspBridgeImpl"/>
+    </extensions>
+</idea-plugin>

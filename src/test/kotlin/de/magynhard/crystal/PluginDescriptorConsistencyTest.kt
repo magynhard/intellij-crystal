@@ -117,4 +117,34 @@ class PluginDescriptorConsistencyTest {
             orphaned
         )
     }
+
+    @Test
+    fun `optional ameba lsp fragment is wired to com intellij modules lsp`() {
+        val lspDepends = elements("depends").singleOrNull { node ->
+            node.textContent.trim() == "com.intellij.modules.lsp"
+        }
+        assertNotNull("plugin.xml must declare optional depends on com.intellij.modules.lsp", lspDepends)
+        assertEquals("true", lspDepends?.attributes?.getNamedItem("optional")?.nodeValue)
+        assertEquals("crystal-ameba-lsp.xml", lspDepends?.attributes?.getNamedItem("config-file")?.nodeValue)
+
+        val fragment = descriptorFile("crystal-ameba-lsp.xml")
+        assertTrue("crystal-ameba-lsp.xml must exist in META-INF", fragment.isFile)
+        val doc = parse(fragment)
+
+        val providers = doc.getElementsByTagName("integrationProvider").let { nodes ->
+            (0 until nodes.length).map { nodes.item(it).attributes.getNamedItem("implementation")?.nodeValue }
+        }
+        assertTrue(
+            "AmebaLspIntegrationProvider must be registered in crystal-ameba-lsp.xml",
+            "de.magynhard.crystal.ameba.lsp.AmebaLspIntegrationProvider" in providers
+        )
+
+        val bridges = doc.getElementsByTagName("amebaLspBridge").let { nodes ->
+            (0 until nodes.length).map { nodes.item(it).attributes.getNamedItem("implementation")?.nodeValue }
+        }
+        assertTrue(
+            "AmebaLspBridgeImpl must be registered in crystal-ameba-lsp.xml",
+            "de.magynhard.crystal.ameba.lsp.AmebaLspBridgeImpl" in bridges
+        )
+    }
 }

@@ -25,9 +25,12 @@ import de.magynhard.crystal.psi.CrystalTypes
  * `Syntax`); the PSI shape makes it precise (blocks never qualify).
  * `.ecr` is excluded: template coordinates have no reliable fix target.
  */
-internal fun shouldOfferCollectionFix(issue: AmebaIssue, file: PsiFile, offset: Int): Boolean {
+internal fun shouldOfferCollectionFix(issue: AmebaIssue, file: PsiFile, offset: Int): Boolean =
+    shouldOfferCollectionFix(issue.ruleName, file, offset)
+
+internal fun shouldOfferCollectionFix(ruleName: String, file: PsiFile, offset: Int): Boolean {
     if (file.fileType != CrystalFileType) return false
-    if (!issue.ruleName.substringAfterLast('/').equals("Syntax", ignoreCase = true)) return false
+    if (!ruleName.substringAfterLast('/').equals("Syntax", ignoreCase = true)) return false
     return findEmptyUntypedCollection(file, offset) != null
 }
 

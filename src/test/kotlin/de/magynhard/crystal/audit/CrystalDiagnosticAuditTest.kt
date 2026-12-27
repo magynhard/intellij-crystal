@@ -75,6 +75,8 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
     private var savedAmebaEnabled = true
     private var savedAmebaPath = ""
     private var savedAmebaConfigPath = ""
+    private var savedAmebaUseLanguageServer = true
+    private var savedAmebaLsPath = ""
     private var savedToolStates: Map<String, Boolean>? = null
     private var savedProfile: InspectionProfileImpl? = null
 
@@ -85,6 +87,11 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
         savedAmebaEnabled = settings.amebaEnabled
         savedAmebaPath = settings.amebaPath
         savedAmebaConfigPath = settings.amebaConfigPath
+        savedAmebaUseLanguageServer = settings.amebaUseLanguageServer
+        savedAmebaLsPath = settings.amebaLsPath
+        // Keep headless audits deterministic against the synchronous CLI pipeline
+        // even if ameba-ls is installed on the host machine.
+        settings.amebaUseLanguageServer = false
         savedProfile = ProjectInspectionProfileManager.getInstance(project).currentProfile
         savedToolStates = snapshotProfileStates(project)
     }
@@ -96,6 +103,8 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
             settings.amebaEnabled = savedAmebaEnabled
             settings.amebaPath = savedAmebaPath
             settings.amebaConfigPath = savedAmebaConfigPath
+            settings.amebaUseLanguageServer = savedAmebaUseLanguageServer
+            settings.amebaLsPath = savedAmebaLsPath
             CrystalStdlibResolver.clearCachedStdlibPath(project)
             AmebaBinary.clearCache(project)
             savedProfile?.let { prev ->
@@ -175,6 +184,7 @@ class CrystalDiagnosticAuditTest : BasePlatformTestCase() {
                 settings.crystalPath = options.crystalPath
             }
             settings.amebaEnabled = options.amebaEnabled
+            settings.amebaUseLanguageServer = false
             CrystalStdlibResolver.clearCachedStdlibPath(targetProject)
             AmebaBinary.clearCache(targetProject)
 

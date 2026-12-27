@@ -47,6 +47,10 @@ internal object CrystalInspectionScope {
         }
         if (!file.isPhysical) return true
         val virtualFile = file.virtualFile ?: return true
+        return isProjectSource(project, virtualFile)
+    }
+
+    fun isProjectSource(project: Project, virtualFile: VirtualFile): Boolean {
         if (isUnderShardLibDir(project, virtualFile)) return false
         val index = ProjectFileIndex.getInstance(project)
         return !index.isExcluded(virtualFile) && !index.isInLibrary(virtualFile)

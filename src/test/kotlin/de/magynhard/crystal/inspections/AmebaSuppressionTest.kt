@@ -3,6 +3,7 @@ package de.magynhard.crystal.inspections
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import de.magynhard.crystal.sdk.AmebaBinary
+import de.magynhard.crystal.sdk.AmebaLsBinary
 import de.magynhard.crystal.sdk.CrystalSettings
 import java.io.File
 
@@ -11,6 +12,8 @@ class AmebaSuppressionTest : BasePlatformTestCase() {
     private var savedEnabled = false
     private var savedPath = ""
     private var savedConfig = ""
+    private var savedUseLs = true
+    private var savedLsPath = ""
 
     override fun setUp() {
         super.setUp()
@@ -18,6 +21,12 @@ class AmebaSuppressionTest : BasePlatformTestCase() {
         savedEnabled = state.amebaEnabled
         savedPath = state.amebaPath
         savedConfig = state.amebaConfigPath
+        savedUseLs = state.amebaUseLanguageServer
+        savedLsPath = state.amebaLsPath
+        // Isolate CLI tests from any host-installed ameba-ls binary.
+        state.amebaUseLanguageServer = false
+        state.amebaLsPath = ""
+        AmebaLsBinary.clearCache(project)
     }
 
     override fun tearDown() {
@@ -26,7 +35,10 @@ class AmebaSuppressionTest : BasePlatformTestCase() {
             state.amebaEnabled = savedEnabled
             state.amebaPath = savedPath
             state.amebaConfigPath = savedConfig
+            state.amebaUseLanguageServer = savedUseLs
+            state.amebaLsPath = savedLsPath
             AmebaBinary.clearCache(project)
+            AmebaLsBinary.clearCache(project)
         } finally {
             super.tearDown()
         }
@@ -172,6 +184,26 @@ class AmebaSuppressionTest : BasePlatformTestCase() {
             "Fallback must report, got: ${highlights.map { it.description }}",
             highlights.any { it.description?.contains("Empty array literal") == true }
         )
+    }
+
+    fun testUnusedVariableSuppressedWhenOnlyAmebaLsActive() {
+        if (SystemInfo.isWindows) return
+        val fakeLs = File(createTempDir(), "fake-ameba-ls").apply {
+            writeText("#!/bin/sh\nif [ \"\$1\" = \"--help\" ]; then echo \"Language server for Ameba\"; else echo \"0.2.1\"; fi\nexit 0\n")
+            assertTrue(setExecutable(true))
+        }
+        val state = CrystalSettings.getInstance(project).state
+        state.amebaEnabled = true
+        state.amebaPath = "/nonexistent/ameba"
+        state.amebaUseLanguageServer = true
+        state.amebaLsPath = fakeLs.absolutePath
+        state.amebaConfigPath = ""
+        AmebaBinary.clearCache(project)
+        AmebaLsBinary.clearCache(project)
+
+        myFixture.configureByText("test.cr", "def f\n  unused_var = 1\nend\n")
+        myFixture.enableInspections(CrystalUnusedVariableInspection::class.java)
+        myFixture.checkHighlighting()
     }
 
     private fun enableAmeba() {
